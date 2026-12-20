@@ -101,27 +101,27 @@
   "truth_sources": [
     {
       "path": "tests/reference/frontend/scope_matrix.json",
-      "sha256": "7f17f1b9332ec861ae09ffd222ffa16faecfe5e1fd19dc8b13d5ef9600fb1fdc"
+      "sha256": "d1fa7504d852bd41dde4383fb959996eaf904776dda46fe2746b79fc4448a117"
     },
     {
       "path": "../../docs/product/product_brief.md",
-      "sha256": "0690d4b87c2f54efeef540525fe35a27c079d9440d782b47a6931bb25429e2ab"
+      "sha256": "782add123ef9f0899cb8312a54c8754d63c0c038dc96480c61c2b5a55b8007c4"
     },
     {
       "path": "../../docs/product/user_scenarios.md",
-      "sha256": "e273364b277e94e06524953755fe4efcc4833bbd229f843e6baf7b5ebaf792fe"
+      "sha256": "c2cd5275d50b6166920cf426f2f5f03267bfb7158a3566447ad879c09f158b03"
     },
     {
       "path": "../../docs/decisions/product_decisions.md",
-      "sha256": "fc5e8f47c016237858cfd500fbdb9517d3f0b58e6fd560de26147e7321c965ce"
+      "sha256": "8cc1a1f53aa2a234b18a6e9b8364a4329843716fbf488d2691b23421189cb64d"
     },
     {
       "path": "../../docs/platforms/windows/webengine_security.md",
-      "sha256": "ea415a012e0847748ff22a1f7a8deed0bd1c68534429357c140b27b8ae050229"
+      "sha256": "055c6e435c477ecc58a64a2e999558cef32f4e8ee444007d5b9462da9de0d6b6"
     },
     {
       "path": "../../docs/platforms/windows/quality.md",
-      "sha256": "08e58f99de0df10d9c79fb3100ee4c05824aee64ab669da4580a12c0732e0328"
+      "sha256": "4cb4fb7fd090a83cd7e134b57b768c2526739b7d0706391a195d4dd31aa5d065"
     }
   ],
   "adjudications": [
@@ -1651,6 +1651,57 @@
         "DISMISS"
       ]
     },
+    "UpdatePackageAction": {
+      "kind": "enum",
+      "values": [
+        "DOWNLOAD",
+        "ALLOW_ONCE",
+        "CANCEL",
+        "REMOVE",
+        "INSTALL"
+      ]
+    },
+    "UpdatePackageStatus": {
+      "kind": "enum",
+      "values": [
+        "IDLE",
+        "INSPECTING",
+        "PREPARING",
+        "WAITING_NETWORK",
+        "CONFIRM_METERED",
+        "DOWNLOADING",
+        "VERIFYING",
+        "READY",
+        "RECHECKING",
+        "CONFIRMING",
+        "REMOVING",
+        "FAILED",
+        "CANCELLED",
+        "UPDATED"
+      ]
+    },
+    "UpdatePackageError": {
+      "kind": "enum",
+      "values": [
+        "NONE",
+        "NETWORK",
+        "TIMEOUT",
+        "UNAVAILABLE",
+        "INVALID",
+        "STORAGE",
+        "BUSY",
+        "CANCELLED",
+        "METERED",
+        "EXPIRED",
+        "SETTINGS",
+        "INSTALL"
+      ]
+    },
+    "UpdatePackageBytes": {
+      "kind": "integer",
+      "minimum": 0,
+      "maximum": 536870912
+    },
     "UpdateState": {
       "kind": "object",
       "additional_properties": false,
@@ -1738,6 +1789,41 @@
         {
           "name": "autoNotice",
           "type": "Bool",
+          "required": true
+        },
+        {
+          "name": "canDownload",
+          "type": "Bool",
+          "required": true
+        },
+        {
+          "name": "autoDownload",
+          "type": "Bool",
+          "required": true
+        },
+        {
+          "name": "allowMetered",
+          "type": "Bool",
+          "required": true
+        },
+        {
+          "name": "packageStatus",
+          "type": "UpdatePackageStatus",
+          "required": true
+        },
+        {
+          "name": "packageError",
+          "type": "UpdatePackageError",
+          "required": true
+        },
+        {
+          "name": "packageReceived",
+          "type": "UpdatePackageBytes",
+          "required": true
+        },
+        {
+          "name": "packageTotal",
+          "type": "UpdatePackageBytes",
           "required": true
         }
       ]
@@ -9405,6 +9491,104 @@
       "writes": "FIXED_RELEASE_LAUNCH",
       "lifecycle": "page_native_action",
       "notes": "仅将已验证当前标签重建为固定仓库发行页并请求系统打开；拒绝任意地址及过期页请求。"
+    },
+    {
+      "id": "C91",
+      "method": "setUpdateDownloadPolicyV1",
+      "surface": "webchannel",
+      "authority": "NATIVE_HOST",
+      "auth": "PAGE",
+      "input_sensitivity": "PUBLIC",
+      "output_sensitivity": "PUBLIC_UPDATE_METADATA",
+      "errors": [
+        "INVALID_ARGUMENT",
+        "STALE_PAGE",
+        "REQUEST_BUSY",
+        "DUPLICATE_REQUEST",
+        "INTERNAL_FAILURE"
+      ],
+      "truth": {
+        "scenarios": [
+          "6.1",
+          "7.8"
+        ],
+        "flows": [
+          "U6.1",
+          "U6.5"
+        ]
+      },
+      "completion_signal": "setUpdateDownloadPolicyCompletedV1",
+      "arguments": [
+        [
+          "requestId",
+          "RequestId"
+        ],
+        [
+          "pageEpoch",
+          "PageEpoch"
+        ],
+        [
+          "autoDownload",
+          "Bool"
+        ],
+        [
+          "allowMetered",
+          "Bool"
+        ]
+      ],
+      "result": "UpdateState",
+      "writes": "CONFIG",
+      "lifecycle": "page_setting_write",
+      "notes": "只保存本机自动下载和计费网络选择。启动检查关闭时暂停自动下载，设置回读失败不得扩大流量授权。"
+    },
+    {
+      "id": "C92",
+      "method": "updatePackageV1",
+      "surface": "webchannel",
+      "authority": "NATIVE_HOST",
+      "auth": "PAGE",
+      "input_sensitivity": "PUBLIC",
+      "output_sensitivity": "PUBLIC_UPDATE_METADATA",
+      "errors": [
+        "INVALID_ARGUMENT",
+        "STALE_PAGE",
+        "REQUEST_BUSY",
+        "DUPLICATE_REQUEST",
+        "INTERNAL_FAILURE"
+      ],
+      "truth": {
+        "scenarios": [
+          "6.1",
+          "7.8"
+        ],
+        "flows": [
+          "U6.1",
+          "U6.5"
+        ]
+      },
+      "completion_signal": "updatePackageCompletedV1",
+      "arguments": [
+        [
+          "requestId",
+          "RequestId"
+        ],
+        [
+          "pageEpoch",
+          "PageEpoch"
+        ],
+        [
+          "tag",
+          "UpdateTag"
+        ],
+        [
+          "action",
+          "UpdatePackageAction"
+        ]
+      ],
+      "result": "UpdateState",
+      "writes": "FIXED_UPDATE_PACKAGE",
+      "lifecycle": "page_native_action",
+      "notes": "只向原生层提交当前版本的下载、仅本次流量许可、取消、移除或安装确认请求。INSTALL 只能请求显示原生确认，网页不得提供路径、地址、命令或安装同意。"
     }
   ],
   "signals": [
@@ -9676,7 +9860,7 @@
           "U6.5"
         ]
       },
-      "notes": "仅公开发行元数据和本机更新偏好；状态绑定当前page和递增revision，不携带数据库信息，后台不抢前台。"
+      "notes": "公开发行信息、本机更新偏好和有界安装包进度。状态绑定当前 page 和递增 revision，不包含本地路径、安装授权或密码库信息。"
     }
   ],
   "host_operations": [

@@ -57,6 +57,8 @@ Set-Location "$repoRoot/apps/windows"
 
 每次输出新的 `<版本>_<时间>/`，包含Inno `setup.exe`、同一份程序文件生成的便携ZIP、安装构建记录、Inno原始许可及`sha256sums.txt`。QtBluetooth源码归档和补丁随程序提供。保留完整程序目录，单独复制EXE无法运行。失败会保留诊断目录；构建器不启动安装器或发布文件。
 
+Windows 构建会将更新助手放在 `_internal/cangoo_update.exe`。要构建不连接正式升级通道的候选，请为打包命令添加 `--private-candidate`。该开关不改变安装身份或数据目录，仍需使用隔离的测试账号和资料。便携版可以手动更新。应用内下载必须通过内置公钥核验对应发行的清单与签名，Windows 仍可能显示程序发布者或信誉提示。
+
 主体许可见[根许可](../LICENSE.md)；明确标为MIT的自有原生安装辅助按[独立MIT许可](../apps/windows/packaging/windows/native/LICENSE)提供，第三方组件各自原文保持。
 
 需要从源码运行时，在 `apps/windows` 执行：
@@ -96,7 +98,7 @@ Set-Location "$repoRoot/apps/android"
 ```powershell
 $buildTools = Join-Path $env:ANDROID_HOME 'build-tools/36.1.0'
 $unsignedApk = 'app/build/outputs/apk/arm64/release/app-arm64-release-unsigned.apk'
-$signedApk = Join-Path $env:PDM_WORK_ROOT 'releases/android/cangoo-1.0.2-android-arm64.apk'
+$signedApk = Join-Path $env:PDM_WORK_ROOT 'releases/android/cangoo-1.0.3-android-arm64.apk'
 New-Item -ItemType Directory -Force -Path (Split-Path $signedApk) | Out-Null
 & "$buildTools/zipalign.exe" -c -P 16 -v 4 $unsignedApk
 & "$buildTools/apksigner.bat" sign --ks '<自己的密钥文件绝对路径>' `
@@ -122,6 +124,8 @@ For Windows, create `.venv` at the repository root with Python 3.10.11 x64 and i
 Use Inno Setup 7.1.0 from the [pinned tool lock](../apps/windows/packaging/windows/inno_tool_lock.json). Check the official installer hash and [original license](../third_party/inno_license.txt), then supply `--iscc` and the configured x64 MSVC `--compiler`. Prepare the QtBluetooth DLL and corresponding source archive as described in its build notes. Run the frontend and packaging commands from `apps/windows`.
 
 The output contains Inno setup.exe, a portable ZIP from the same application files, a build record, the original Inno license and SHA-256 checksums. QtBluetooth source and patch materials remain in the application payload. The build does not install or publish files. The installer requires Windows 10 1809 or later. Main application and original native helper licensing remain defined in the [root license](../LICENSE.md) and [native MIT license](../apps/windows/packaging/windows/native/LICENSE).
+
+The Windows build includes `_internal/cangoo_update.exe`. Add `--private-candidate` to the packaging command to disable the official in-app upgrade channel for a test build. This flag does not change the installation identity or the data directory. Portable copies use manual updates. In-app downloads require a release manifest signed by the key corresponding to the built-in public key. Windows may still display publisher or reputation warnings.
 
 Running `desktop.product_app` uses the current Windows user's Cangoo data directory. Use a separate test account and test databases when validating changes so that everyday data is not affected. Back up existing vaults before upgrading them.
 

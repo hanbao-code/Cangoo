@@ -47,7 +47,11 @@ CangooApp 组织 Compose 页面，[VaultModel](vault_model.kt)持有当前页面
 | [terms_acceptance_store.kt](terms_acceptance_store.kt) | 当前资料版本的阅读记录 |
 | [update_check.kt](update_check.kt) | 版本查询、策略、通知和固定发行页打开 |
 | [update_check_store.kt](update_check_store.kt) | 版本策略、忽略及最近结果持久化 |
-| [update_check_page.kt](update_check_page.kt) | 版本卡片、详情和间隔设置界面 |
+| [update_check_page.kt](update_check_page.kt)、[update_notice.kt](update_notice.kt) | 版本卡片、详情、间隔设置和避开键盘的新版提醒 |
+| [update_check_download.kt](update_check_download.kt) | 按已保存的偏好和当次请求调度下载、取消、复核与删除 |
+| [update_install.kt](update_install.kt)、[update_install_state.kt](update_install_state.kt) | 安装同意、关闭密码库、来源授权、返回和中断处理 |
+| [update_install_session.kt](update_install_session.kt)、[update_install_page.kt](update_install_page.kt) | 系统安装会话、锁定后的进度、取消与结果界面 |
+| [update_install_compat.kt](update_install_compat.kt) | 识别小米系统安装器，复核并临时只读交接单个 APK |
 
 ## 界面动作和数据
 
@@ -82,10 +86,10 @@ sequenceDiagram
 ```
 
 系统锁屏、实际切库和主动锁定由模型收敛任务并调用存储撤权。普通短后台与锁定不是同一状态，
-草稿保留和敏感内容清理按[安全与生命周期](../../../../../../../../../../docs/platforms/android/安全与生命周期.md)执行。
+草稿和敏感内容的保留与清理由当前会话状态决定。
 会话代次、编辑代次和记录版本各自解决不同问题，不通过拆分控制器复制这些权威状态。
 
-## 评分、系统入口和检查
+## 评分和系统入口
 
 评分链为 `password_strength.kt` → 独立 `:strength` 服务 →
 [strength_bridge.py](../../../../../python/strength_bridge.py) → 构建时复用的 Windows PasswordTools。
@@ -94,7 +98,4 @@ sequenceDiagram
 系统选择器、系统设置和生物提示由 Activity 关联当前任务；系统返回不等于获得密码库权限。
 UI 偏好和版本策略各有设备级存储，当前库记录仍只由 VaultStore 写入。
 
-纯逻辑检查见 [src/test](../../../../../../test)，界面与服务检查见
-[src/androidTest](../../../../../../androidTest)。按功能选择既有检查，运行命令与设备边界见
-[Android 工程说明](../../../../../../../../README.md)。B 前缀的现有 Compose 符号表示选定视觉基线，
-不是另一套待开发页面；文件名已按当前职责组织。
+[安卓使用手册](../../../../../../../../../../docs/android/user_guide_zh.md) · [从源码构建](../../../../../../../../../../docs/building.md)

@@ -15,6 +15,11 @@ var
   UninstallButton: TNewButton;
   InstallMutex, UninstallMutex: NativeInt;
   SetupOperation, InstalledVersion, MaintenanceFolder: String;
+  UpdateOnly: String;
+  ForegroundAtStart: HWND;
+  UpdateSmallIcon: NativeInt;
+  UpdateTaskbarBound, ServingUpdate: Boolean;
+  UpdateDetail: TNewStaticText;
 
 function FileAttributes(Name: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
@@ -31,6 +36,53 @@ function AcquireMutex(Security: NativeInt; InitialOwner: Boolean; Name: String):
   external 'CreateMutexW@kernel32.dll stdcall';
 function LastWinError: LongWord;
   external 'GetLastError@kernel32.dll stdcall';
+function CurrentForeground: HWND;
+  external 'GetForegroundWindow@user32.dll stdcall setuponly';
+function RequestForeground(Window: HWND): Boolean;
+  external 'SetForegroundWindow@user32.dll stdcall setuponly';
+function IsMinimized(Window: HWND): Boolean;
+  external 'IsIconic@user32.dll stdcall setuponly';
+function DuplicateIcon(Icon: NativeInt): NativeInt;
+  external 'CopyIcon@user32.dll stdcall setuponly';
+function ReleaseIcon(Icon: NativeInt): Boolean;
+  external 'DestroyIcon@user32.dll stdcall setuponly';
+function SetUpdateTaskbar(Window: HWND; AppId: String): Boolean;
+  external 'CangooInnoUpdateTaskbar@files:cangoo_inno_support.dll stdcall setuponly';
+
+procedure NativeServiceUpdate(Window, CancelButton: HWND);
+  external 'CangooInnoServiceUpdate@files:cangoo_inno_support.dll stdcall setuponly';
+
+procedure ServiceUpdate;
+begin
+  if (UpdateOnly = '') or ServingUpdate then Exit;
+  ServingUpdate := True;
+  try NativeServiceUpdate(WizardForm.Handle, WizardForm.CancelButton.Handle);
+  finally ServingUpdate := False; end;
+end;
+
+procedure UpdateFileCount(MessageName: String; Done, Total: Integer; LargeFile: Boolean);
+var Step: Integer; Status: String;
+begin
+  if UpdateDetail = nil then Exit;
+  // 合并连续小文件的重绘，大文件前后与首末项始终展示实际进度。
+  Step := (Total + 99) div 100;
+  if LargeFile or (Done <= 1) or (Done = Total) or ((Done mod Step) = 0) then begin
+    Status := FmtMessage(CustomMessage(MessageName), [IntToStr(Done), IntToStr(Total)]);
+    if UpdateDetail.Caption <> Status then UpdateDetail.Caption := Status;
+    if not UpdateDetail.Visible then UpdateDetail.Visible := True;
+    UpdateDetail.Update;
+  end;
+  ServiceUpdate;
+end;
+
+function BeforeUpdateFile(Path, MessageName: String; Done, Total: Integer): Boolean;
+var Size: Int64;
+begin
+  Result := False;
+  if UpdateDetail = nil then Exit;
+  Result := FileSize64(Path, Size) and (Size >= 4 * 1024 * 1024);
+  if Result then UpdateFileCount(MessageName, Done, Total, True);
+end;
 
 procedure Require(Condition: Boolean);
 begin
@@ -244,7 +296,7 @@ end;
 
 procedure PrepareRecovery;
 var Names: TStringList; Lines: TArrayOfString;
-  I: Integer; Name, Source, Backup, Hash, FinalFolder: String; Found: TFindRec;
+  I: Integer; Name, Source, Backup, Hash, FinalFolder: String; Found: TFindRec; LargeFile: Boolean;
 begin
   FinalFolder := RecoveryFolder;
   CleanInitialization;
@@ -281,6 +333,7 @@ begin
     end;
     SetArrayLength(Lines, Names.Count + 1);
     Lines[0] := RecoveryHeader + ' {#AppId}';
+    UpdateFileCount('SavingProgram', 0, Names.Count, False);
     for I := 0 to Names.Count - 1 do begin
       Name := Names[I];
       Source := AppFolder + '\' + Name;
@@ -288,15 +341,21 @@ begin
       CheckPath(Source);
       Require(not DirExists(Source));
       Hash := '-';
+      LargeFile := False;
       if FileExists(Source) then begin
+        LargeFile := BeforeUpdateFile(Source, 'SavingProgram', I, Names.Count);
         Require(ForceDirectories(ExtractFileDir(Backup)));
         Hash := GetSHA256OfFile(Source);
+        ServiceUpdate;
         Require(FileCopy(Source, Backup, True));
         SyncFile(Backup);
+        ServiceUpdate;
         Require(CompareText(GetSHA256OfFile(Backup), Hash) = 0);
+        ServiceUpdate;
         Require(CompareText(GetSHA256OfFile(Source), Hash) = 0);
       end;
       Lines[I + 1] := Hash + '|' + Name;
+      UpdateFileCount('SavingProgram', I + 1, Names.Count, LargeFile);
     end;
     Require(SaveStringsToUTF8File(RecoveryFolder + '\journal.tmp', Lines, False));
     SyncFile(RecoveryFolder + '\journal.tmp');
@@ -424,6 +483,27 @@ begin
   end;
 end;
 
+// 应用内更新的参数只能收紧原有维护条件，不能指定新目录、降级或取得卸载权限。
+procedure CheckUpdateOnly(Folder: String);
+var Scope, Expected, Version, Directory, ProgramFile: String;
+begin
+  if UpdateOnly = '' then Exit;
+  Directory := RemoveBackslashUnlessRoot(Folder);
+  if IsAdminInstallMode then Scope := 'machine' else Scope := 'user';
+  Expected := '{#AppId}|' + Scope + '|' + InstalledVersion + '|{#AppVersion}|' + Directory;
+  ProgramFile := AddBackslash(Directory) + 'Cangoo.exe';
+  if (Directory = '') or (SetupOperation <> 'Update') or ExplicitDirectory or
+      not WizardSilent or (CompareText(Expected, UpdateOnly) <> 0) or
+      not FileExists(AddBackslash(Directory) + 'install_files.txt') or
+      not FileExists(AddBackslash(Directory) + 'unins000.exe') or
+      FileExists(AddBackslash(Directory) + 'portable.mode') then
+    RaiseException(CustomMessage('UpdateChanged'));
+  CheckPath(ProgramFile);
+  if not GetVersionNumbersString(ProgramFile, Version) or
+      (Version <> InstalledVersion + '.0') then
+    RaiseException(CustomMessage('UpdateChanged'));
+end;
+
 function InitializeSetup: Boolean;
 var I: Integer;
 begin
@@ -432,6 +512,14 @@ begin
   FailureMessage := 'StateUnknown';
   for I := 1 to ParamCount do begin
     if CompareText(Copy(ParamStr(I), 1, 5), '/DIR=') = 0 then ExplicitDirectory := True;
+    if CompareText(Copy(ParamStr(I), 1, 13), '/CANGOOUPDATE') = 0 then begin
+      if (UpdateOnly <> '') or (Copy(ParamStr(I), 14, 1) <> '=') or (Length(ParamStr(I)) < 15) then begin
+        SuppressibleMsgBox(CustomMessage('UpdateChanged'), mbError, MB_OK, IDOK);
+        Exit;
+      end;
+      UpdateOnly := Copy(ParamStr(I), 15, MaxInt);
+      ForegroundAtStart := CurrentForeground;
+    end;
     if (CompareText(ParamStr(I), '/VERYSILENT') = 0) or
       (CompareText(ParamStr(I), '/NOCANCEL') = 0) then begin
       SuppressibleMsgBox(CustomMessage('UnsupportedInstallMode'), mbError, MB_OK, IDOK);
@@ -446,6 +534,7 @@ begin
       CheckInstalledVersion(ScopeKey);
       ValidateProgramFolder(MaintenanceFolder, MaintenanceFolder);
     end;
+    CheckUpdateOnly(MaintenanceFolder);
   except
     SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
     Exit;
@@ -488,13 +577,34 @@ begin
 end;
 
 procedure InitializeWizard;
+var SmallIcon: NativeInt;
 begin
+  if UpdateOnly <> '' then begin
+    // Inno 提供按 DPI 选择的 ICON_SMALL2；为仅查询 ICON_SMALL 的任务栏显式设置副本。
+    if SendMessage(WizardForm.Handle, $007F, 0, 0) = 0 then begin
+      SmallIcon := SendMessage(WizardForm.Handle, $007F, 2, 0);
+      if SmallIcon <> 0 then begin
+        UpdateSmallIcon := DuplicateIcon(SmallIcon);
+        if UpdateSmallIcon <> 0 then SendMessage(WizardForm.Handle, $0080, 0, UpdateSmallIcon);
+      end;
+    end;
+    UpdateTaskbarBound := SetUpdateTaskbar(WizardForm.Handle, '{#AppId}.Update');
+    if not UpdateTaskbarBound then Log('CANGOO_UPDATE_TASKBAR_UNAVAILABLE');
+    UpdateDetail := TNewStaticText.Create(WizardForm);
+    UpdateDetail.Parent := WizardForm.PreparingPage;
+    UpdateDetail.AutoSize := False;
+    UpdateDetail.WordWrap := True;
+    UpdateDetail.SetBounds(0, ScaleY(8), WizardForm.PreparingPage.ClientWidth,
+      WizardForm.StatusLabel.Height * 2);
+    UpdateDetail.Caption := CustomMessage('CheckingInstallation');
+  end;
   if (MaintenanceFolder <> '') and not ExplicitDirectory then
     WizardForm.DirEdit.Text := MaintenanceFolder;
   WizardForm.Caption := '{#AppName} — ' + CustomMessage(SetupOperation);
   WizardForm.FilenameLabel.Visible := False;
   WizardForm.SelectDirBrowseLabel.Caption := '';
   if MaintenanceFolder <> '' then begin
+    if UpdateOnly <> '' then Exit;
     UninstallButton := TNewButton.Create(WizardForm);
     UninstallButton.Parent := WizardForm;
     UninstallButton.SetBounds(WizardForm.BackButton.Left, WizardForm.BackButton.Top,
@@ -620,7 +730,7 @@ end;
 
 procedure CheckInstalledPayload;
 var Lines: TArrayOfString; Names: TStringList; I, Separator, Index: Integer;
-  Name, Hash: String;
+  Name, Hash: String; LargeFile: Boolean;
 begin
   Names := TStringList.Create;
   try
@@ -632,6 +742,7 @@ begin
     Require(LoadStringsFromFile(ExpandConstant('{tmp}\incoming_hashes.txt'), Lines));
     Require(GetArrayLength(Lines) = Names.Count + 1);
     Require(Lines[0] = 'CANGOO-HASHES-1 {#AppId}');
+    UpdateFileCount('VerifyingProgram', 0, GetArrayLength(Lines), False);
     for I := 1 to GetArrayLength(Lines) - 1 do begin
       Separator := Pos('|', Lines[I]);
       Require(Separator = 65);
@@ -643,19 +754,31 @@ begin
       Names.Delete(Index);
       CheckPath(AppFolder + '\' + Name);
       Require(FileExists(AppFolder + '\' + Name));
+      LargeFile := BeforeUpdateFile(AppFolder + '\' + Name, 'VerifyingProgram', I - 1, GetArrayLength(Lines));
       Require(CompareText(GetSHA256OfFile(AppFolder + '\' + Name), Hash) = 0);
+      UpdateFileCount('VerifyingProgram', I, GetArrayLength(Lines), LargeFile);
     end;
     Require(Names.Count = 0);
     CheckPath(AppFolder + '\_internal\payload_hashes.txt');
     Require(CompareText(GetSHA256OfFile(AppFolder + '\_internal\payload_hashes.txt'),
       GetSHA256OfFile(ExpandConstant('{tmp}\incoming_hashes.txt'))) = 0);
+    UpdateFileCount('VerifyingProgram', GetArrayLength(Lines), GetArrayLength(Lines), False);
   finally Names.Free; end;
 end;
 
 procedure VerifyInstalledPayload;
 begin
   FailureMessage := 'PayloadFailed';
-  try CheckInstalledPayload;
+  try
+    if UpdateDetail <> nil then begin
+      UpdateDetail.Visible := False;
+      UpdateDetail.Parent := WizardForm.InstallingPage;
+      UpdateDetail.Top := WizardForm.StatusLabel.Top;
+    end;
+    try CheckInstalledPayload;
+    finally
+      if UpdateDetail <> nil then UpdateDetail.Visible := False;
+    end;
   except
     IntegrityFailed := True;
     Log('CANGOO_PAYLOAD_VERIFICATION_FAILED: ' + GetExceptionMessage);
@@ -667,6 +790,7 @@ end;
 
 procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
 begin
+  if ServingUpdate then begin Cancel := False; Confirm := False; Exit; end;
   if IntegrityFailed then begin Cancel := True; Confirm := False; end
   else if not OwnTransaction or InstallCommitted or CommitFailed then Confirm := False
   else begin
@@ -678,9 +802,18 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Existing, Probe, ValidationKnown: String; CurrentKey, OtherKey, ProbeResult: Integer;
 begin
+  // /SILENT 在进入准备阶段时才显示进度窗。只在用户未切到其他窗口时请求一次。
+  if (UpdateOnly <> '') and (ForegroundAtStart <> 0) then begin
+    if (CurrentForeground = ForegroundAtStart) and (ForegroundAtStart <> WizardForm.Handle) and
+       WizardForm.Visible and not IsMinimized(WizardForm.Handle) then
+      RequestForeground(WizardForm.Handle);
+    ForegroundAtStart := 0;
+  end;
+  ServiceUpdate;
   Result := '';
   FailureMessage := 'StateUnknown';
   try
+    if UpdateDetail <> nil then UpdateDetail.Visible := True;
     if InstallMutex = 0 then begin
       InstallMutex := AcquireMutex(0, False, 'Global\{#AppId}.Setup');
       if (InstallMutex = 0) or (LastWinError = 183) then begin
@@ -699,6 +832,8 @@ begin
         (Existing = '') then RaiseException(CustomMessage('InvalidInstallRegistration'));
       CheckInstalledVersion(CurrentKey);
     end;
+    // 在安装互斥锁内重新读取。用户拒绝授权、登记已消失或版本被另一实例改变时不能首装或修复。
+    CheckUpdateOnly(Existing);
     if RegKeyExists(OtherKey, UninstallKey) or ((Existing <> '') and
       (CompareText(RemoveBackslashUnlessRoot(Existing), AppFolder) <> 0)) then
       RaiseException(CustomMessage('ChangeScope'));
@@ -739,6 +874,7 @@ begin
     FailureMessage := 'OperationStopped';
     RemoveObsoleteProgramFiles;
   except
+    if UpdateDetail <> nil then UpdateDetail.Visible := False;
     Result := GetExceptionMessage;
   end;
 end;
@@ -781,6 +917,12 @@ begin
     except SuppressibleMsgBox(CustomMessage('RecoveryFailed'), mbError, MB_OK, IDOK); end;
   end;
   if InstallMutex <> 0 then CloseFile(InstallMutex);
+  if UpdateTaskbarBound then SetUpdateTaskbar(WizardForm.Handle, '');
+  if UpdateSmallIcon <> 0 then begin
+    if SendMessage(WizardForm.Handle, $007F, 0, 0) = UpdateSmallIcon then
+      SendMessage(WizardForm.Handle, $0080, 0, 0);
+    ReleaseIcon(UpdateSmallIcon);
+  end;
 end;
 
 function InitializeUninstall: Boolean;

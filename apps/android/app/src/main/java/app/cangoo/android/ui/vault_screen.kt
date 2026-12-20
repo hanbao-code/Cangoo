@@ -390,9 +390,10 @@ private fun CangooContent(model: VaultModel, contentVisible: Boolean, onLeave: (
                 if (state.unlocked || state.page in listOf(Page.CREATE, Page.RENAME, Page.SECURITY)) {
                     ClipboardFeedback(model, Modifier.align(Alignment.TopCenter))
                 }
-                UpdateAvailableFeedback(model.updates, { model.onUserInteraction() && onOpenRelease() },
-                    Modifier.align(Alignment.BottomCenter), Modifier.recordDialogInteraction(model))
             }
+            // 置于滚动区域与固定操作之间。提示无需覆盖解锁、新建或底部导航。
+            UpdateAvailableFeedback(model.updates, { model.onUserInteraction() && onOpenRelease() },
+                imeVisible, Modifier.recordDialogInteraction(model))
             if (state.unlocked && root && !imeVisible) BBottomNavigation(when (state.page) {
                 Page.PASSWORDS -> "library"
                 Page.TOOLS -> "tools"

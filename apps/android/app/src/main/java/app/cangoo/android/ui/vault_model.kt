@@ -466,6 +466,7 @@ class VaultModel private constructor(application: Application, private val clipb
 
     fun onForeground() {
         foreground = true
+        updates.setForeground(true)
         expireGeneratedIfNeeded()
         refreshBiometricPresentation()
         // 恢复呈现前同步清理到期状态，不能先更新时间或显示旧页面。
@@ -474,6 +475,7 @@ class VaultModel private constructor(application: Application, private val clipb
     }
 
     fun onBackground() {
+        updates.setForeground(false)
         exitConfirmation.cancel()
         systemAccessJob?.cancel()
         if (!foreground) return
@@ -491,6 +493,7 @@ class VaultModel private constructor(application: Application, private val clipb
     }
 
     fun onScreenOff() {
+        updates.setForeground(false)
         foreground = false
         contentVisible = false
         lock()
@@ -2971,7 +2974,32 @@ class VaultModel private constructor(application: Application, private val clipb
         wakeRecordStrength()
     }
 
+    internal fun canInstallUpdate(): Boolean =
+        foreground && contentVisible && !systemGuideVisible && !state.busy &&
+            !securitySettingsSaving && !uiPreferencesSaving && vaultSecurityJob?.isActive != true &&
+            directTransfer == null && backupJob?.isActive != true && exportSelectionState == null &&
+            documentIntent == null && exportTargets.isEmpty() && !backupOwnerClosed &&
+            permitsUpdateExit(state)
+
+    /** 安装需要等到实际关库。遮住界面或仅同步撤权都不能代表完成。 */
+    internal suspend fun lockForUpdate(): Boolean {
+        if (!canInstallUpdate() || expireIfNeeded()) return false
+        val settled = CompletableDeferred<Boolean>()
+        beginLock(state.vault, settled)
+        if (!settled.await()) return false
+        lastVaultWrite?.join()
+        // 沿用已有的前台清理责任，不读取系统内容，也不把请求成功说成系统已清空。
+        val duty = clipboardDuty
+        return foreground && !state.unlocked && !state.busy &&
+            (duty == null || duty.lastResult == ClipboardClearResult.REQUESTED_UNVERIFIED)
+    }
+
     fun lock(target: VaultInfo? = state.vault) {
+        updates.cancelInstallCheck()
+        beginLock(target, null)
+    }
+
+    private fun beginLock(target: VaultInfo?, settled: CompletableDeferred<Boolean>?) {
         exitConfirmation.cancel()
         clearDirectTransfer()
         systemAccessJob?.cancel()
@@ -3008,15 +3036,19 @@ class VaultModel private constructor(application: Application, private val clipb
         checksReturn = Page.HOME
         state = VaultUiState(vaults = state.vaults, vault = target, page = if (target == null) Page.VAULTS else Page.LOCKED, busy = true)
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var complete = false
             try {
                 store.lock()
                 val vaults = store.listVaults()
                 if (token == generation) state = state.copy(vaults = vaults,
                     vault = state.vault?.let { selected -> vaults.firstOrNull { it.id == selected.id } ?: selected }, busy = false)
+                complete = token == generation
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 if (token == generation) state = state.copy(busy = false, error = UiText(R.string.locked_list_failed))
+            } finally {
+                settled?.complete(complete)
             }
         }
     }

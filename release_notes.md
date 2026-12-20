@@ -2,6 +2,26 @@
 
 电脑版与安卓版各有自己的版本号。文件与校验清单见[发行页面](https://github.com/hanbao-code/Cangoo/releases)，操作步骤见[电脑版手册](docs/user_guide_zh.md)和[安卓版手册](docs/android/user_guide_zh.md)。
 
+## Windows 1.1.3
+
+适用于 Windows 10（1809 及以上）和 Windows 11，x64。升级前请制作并核对加密备份。密码库和备份格式不变。
+
+- **本次升级**请先从托盘退出小仓。1.1.1 和 1.1.2 安装版可直接运行新版安装包。旧 MSI 的迁移办法见[电脑版手册](docs/user_guide_zh.md#安装迁移与卸载)。
+- **后续更新**可在安装版的“更新详情”中点“下载”，由小仓选择并校验安装包。也可以点“手动下载”打开发行页。
+- 自动下载默认关闭。开启后默认仅用非计费网络，也可允许计费网络。下载完成后，点“安装更新…”并确认“退出并安装”才会开始升级。
+- **便携版**仍请手动下载 ZIP，解压到新目录。首次运行前复制原有的 data 文件夹，并保留另存的密码库。核对资料后再处理旧目录。
+
+Windows 文件未做代码签名，系统可能提示发布者未知。请核对下载来源和 SHA-256 校验值。
+
+## Android 1.0.3
+
+适用于 Android 10 及以上的 arm64 手机。密码库和备份格式不变。
+
+- **本次升级**请先制作并核对加密备份，再手动下载 APK，直接覆盖安装。不要卸载原应用或清除数据。
+- **后续更新**可在“发现新版本”提示中点“查看详情”，再点“下载”获取匹配的安装包。关闭提示只收起本次提醒。“手动下载”仍可打开发行页。
+- 自动下载默认关闭。开启后默认仅用非计费网络，也可允许计费网络。
+- 校验通过后，点“退出并安装”会先锁定密码库。首次可能需要允许小仓安装应用，返回后按系统提示确认。取消或中断后，需要重新点“退出并安装”。
+
 ## Windows 1.1.2
 
 适用于 Windows 10（1809及以上）或 Windows 11，x64。Windows 1.1.1 安装版可直接运行新版安装包更新；其他安装方式见[电脑版手册](docs/user_guide_zh.md#安装迁移与卸载)。升级前请备份，密码库与备份格式保持不变。
@@ -89,6 +109,26 @@ Windows 1.1.0与Android 1.0.0采用 AGPL-3.0-only，Windows 随包 OpenSSL 另�
 ## English
 
 Windows and Android have separate version numbers. See the [releases page](https://github.com/hanbao-code/Cangoo/releases) for files and checksums, and the [Windows](docs/user_guide_en.md) or [Android](docs/android/user_guide_en.md) guide for instructions.
+
+### Windows 1.1.3
+
+For Windows 10 version 1809 or later and Windows 11, x64. Make and verify an encrypted backup first. Vault and backup formats are unchanged.
+
+- **This update** requires a manual install. Exit Cangoo from the tray and run the new installer over 1.1.1 or 1.1.2. For older MSI installations, see the [Windows guide](docs/user_guide_en.md#install-migrate-and-uninstall).
+- **Future updates** can be downloaded in the installed edition. Select Download in Update details to let Cangoo pick and verify the installer, or Manual download to open the release page.
+- Automatic downloads are off by default. If enabled, they use unmetered networks unless you also allow metered networks. Select Install update… and confirm Exit and install to start the upgrade.
+- **Portable edition** users should download the ZIP manually. Extract it to a fresh folder and copy the old data folder across before first launch. Keep any separately stored vaults and check your records before removing the old folder.
+
+Windows files are not code-signed. Windows may show an unknown publisher warning. Check the download source and SHA-256 checksums.
+
+### Android 1.0.3
+
+For arm64 phones running Android 10 or later. Vault and backup formats are unchanged.
+
+- **This update** requires a manual install. Make and verify an encrypted backup, then download the APK and install it over the existing app. Do not uninstall the app or clear its data.
+- **For future updates**, tap View details in the update notice and then Download to get the matching APK. Dismissing the notice closes only this reminder. Download manually still opens the release page.
+- Automatic downloads are off by default. If enabled, they use unmetered networks unless you also allow metered networks.
+- Once the APK is verified, tap Exit and install to lock your vault. If asked, allow Cangoo to install apps, then return and confirm the system prompt. After a cancellation or interruption, tap Exit and install again to retry.
 
 ### Windows 1.1.2
 

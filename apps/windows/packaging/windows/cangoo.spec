@@ -27,6 +27,8 @@ bluetooth_dll, bluetooth_sources = prepare_inputs(root)
 # 验收钩子只在冻结时写入两个程序，正式构建不包含路径切换能力。
 acceptance_hook = os.environ.get("CANGOO_ACCEPTANCE_RUNTIME_HOOK")
 runtime_hooks = [str(Path(acceptance_hook).resolve(strict=True))] if acceptance_hook else []
+identity_hook = os.environ.get("CANGOO_INNO_IDENTITY_HOOK")
+identity_hooks = [str(Path(identity_hook).resolve(strict=True))] if identity_hook else []
 version_info = VSVersionInfo(
     ffi=FixedFileInfo(filevers=file_version, prodvers=file_version, fileType=1),
     kids=[StringFileInfo([StringTable('040904B0', [
@@ -63,7 +65,7 @@ datas.extend(bluetooth_sources)
 main = Analysis([str(root / "desktop/product_app.py")], pathex=[str(root)], datas=datas,
                 hiddenimports=["desktop.host.lan_access", "desktop.host.lan_access_native"],
                 hookspath=[str(root / "packaging/windows/hooks")],
-                runtime_hooks=runtime_hooks,
+                runtime_hooks=runtime_hooks + identity_hooks,
                 excludes=["cffi._shimmed_dist_utils", "srp._ctsrp"])
 worker = Analysis([str(root / "desktop/application/strength_worker.py")], pathex=[str(root)],
                   runtime_hooks=runtime_hooks)

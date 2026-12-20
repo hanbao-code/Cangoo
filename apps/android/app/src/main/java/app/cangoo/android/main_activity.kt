@@ -39,6 +39,8 @@ import app.cangoo.android.ui.UiLanguage
 import app.cangoo.android.ui.SystemAccessGuideStore
 import app.cangoo.android.ui.CangooApp
 import app.cangoo.android.ui.VaultModel
+import app.cangoo.android.ui.UpdateInstaller
+import app.cangoo.android.ui.UpdateInstallPage
 import app.cangoo.android.ui.BackupDocumentPicker
 import app.cangoo.android.ui.DirectTransferController
 import app.cangoo.android.ui.DirectTransferChannel
@@ -61,6 +63,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var model: VaultModel
     private lateinit var documentPicker: BackupDocumentPicker
     private lateinit var biometricPromptHost: BiometricPromptHost
+    private lateinit var updateInstaller: UpdateInstaller
     private var contentVisible by mutableStateOf(false)
     @Volatile private var topResumed = false
     @Volatile private var resumed = false
@@ -92,6 +95,7 @@ class MainActivity : ComponentActivity() {
             if (intent.action == Intent.ACTION_SCREEN_OFF) {
                 contentVisible = false
                 lockObservedBeforeEntry = !productReady
+                if (::updateInstaller.isInitialized) updateInstaller.leave(locked = true)
                 existingModel()?.onScreenOff()
                 cancelBiometricRequest()
                 if (::model.isInitialized) model.observeClipboardHost(clipboardHost)
@@ -111,7 +115,10 @@ class MainActivity : ComponentActivity() {
         else registerReceiver(screenEvents, filter)
         readTermsGate()
         setContent {
-            if (productReady) CangooApp(model, contentVisible, onLeave = ::leaveApplication, onSystemAppearance = ::applySystemAppearance,
+            val install = if (productReady) updateInstaller.panel else null
+            if (install != null) UpdateInstallPage(install, model.uiPreferences, contentVisible, ::applySystemAppearance,
+                onDismiss = updateInstaller::dismiss, onExit = ::leaveApplication)
+            else if (productReady) CangooApp(model, contentVisible, onLeave = ::leaveApplication, onSystemAppearance = ::applySystemAppearance,
                 onOpenSystemSettings = { destination -> openSystemSettings(this, destination, model.uiPreferences.language) },
                 onOpenContact = { if (contentVisible && resumed && topResumed && !deviceRequiresLock()) openContact(this) else false },
                 onOpenRelease = {
@@ -201,6 +208,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun leaveApplication() {
+        if (::updateInstaller.isInitialized) updateInstaller.close()
         existingModel()?.onExplicitExit()
         finishAndRemoveTask()
     }
@@ -257,6 +265,9 @@ class MainActivity : ComponentActivity() {
         )
         documentPicker = BackupDocumentPicker(this, model::onDocumentResult)
         model.pendingDocumentIntents.forEach(documentPicker::reattach)
+        updateInstaller = UpdateInstaller(this, model) {
+            productReady && contentVisible && resumed && topResumed && !isFinishing && !isDestroyed && !deviceRequiresLock()
+        }
         val systemDark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         applySystemAppearance(model.uiPreferences.isDark(systemDark), bThemeColors(model.uiPreferences, systemDark).paper.toArgb())
         getSystemService(TextClassificationManager::class.java)?.setTextClassifier(TextClassifier.NO_OP)
@@ -332,6 +343,7 @@ class MainActivity : ComponentActivity() {
         if (deviceRequiresLock()) {
             contentVisible = false
             lockObservedBeforeEntry = !productReady
+            if (::updateInstaller.isInitialized) updateInstaller.leave(locked = true)
             existingModel()?.onScreenOff()
             cancelBiometricRequest()
             return
@@ -342,13 +354,16 @@ class MainActivity : ComponentActivity() {
         }
         if (::model.isInitialized) model.onForeground()
         contentVisible = true
+        if (::updateInstaller.isInitialized) updateInstaller.foregroundRestored()
         if (::model.isInitialized) model.observeClipboardHost(clipboardHost)
     }
 
     private fun hideContent() {
         contentVisible = false
         val existing = existingModel()
-        if (deviceRequiresLock()) {
+        val locked = deviceRequiresLock()
+        if (::updateInstaller.isInitialized) updateInstaller.leave(locked)
+        if (locked) {
             lockObservedBeforeEntry = !productReady
             existing?.onScreenOff()
         } else {
@@ -366,6 +381,7 @@ class MainActivity : ComponentActivity() {
             getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
 
     override fun onDestroy() {
+        if (::updateInstaller.isInitialized) updateInstaller.close()
         if (::model.isInitialized) {
             model.unbindClipboardHost(clipboardHost)
             model.unbindBiometricHost(biometricHost)

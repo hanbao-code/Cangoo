@@ -32,8 +32,8 @@
       "bytes": 80881
     },
     "assets/help/content.json": {
-      "sha256": "bc0329691621bacfbd44e16a74dfa7b0517b68e4b6ce3463bb106ae201475bbe",
-      "bytes": 1304911
+      "sha256": "58c1a15dcb48d0fff6a4fff69b9a3106619417f2885128efb1c3494f774a682b",
+      "bytes": 1309501
     },
     "assets/help/health_en.png": {
       "sha256": "6d92032c7099bc0404cfb66349f57ed9f88eba3215f911583254678b0c582358",
@@ -92,8 +92,8 @@
       "bytes": 1564
     },
     "scripts/canvas_runtime.js": {
-      "sha256": "a34cb7622abe6a8b5191452ade65c765b166b03a5772245732a19e68460659d0",
-      "bytes": 415904
+      "sha256": "176ccdb0e9dbfafe0788d0bd702e75843fdbb26cd24efd44b1aaedf20a5dd1c3",
+      "bytes": 430518
     },
     "scripts/direct_transfer.js": {
       "sha256": "feebb4aeee17eff2228be658363a2011ea154902efc69ef2dcdbfb250a1f1a79",
@@ -124,8 +124,8 @@
       "bytes": 10072
     },
     "scripts/help_content.js": {
-      "sha256": "38527b81f540cd630705d8452ae370eb5b15c7ec9a2e83bb32fd5be401447e0a",
-      "bytes": 1305019
+      "sha256": "643dcd9e457254ee1eef0e29755939482c94acad6bc708620732e801d12dfbd3",
+      "bytes": 1309609
     },
     "scripts/note_editor_runtime.js": {
       "sha256": "6bd3e24bd608eec00b4559f2717b31e3280f046d003f6e5326648d7299f1f64e",
@@ -136,16 +136,16 @@
       "bytes": 247
     },
     "scripts/product_runtime.js": {
-      "sha256": "d66cf37070d30ad25b653cf141d5de56436ad6a356b68d7b0c9ed1a814b31d14",
-      "bytes": 691213
+      "sha256": "2334bdf4326f25d1e1ce2d2bf7f2f0edce96f3ef2c16824b11dfe207b07df994",
+      "bytes": 695388
     },
     "scripts/security_lifecycle.js": {
       "sha256": "eea4b30bc339f539a08b1a503c01623bcf628a5eb6ffb114d5eed46ae79b9a38",
       "bytes": 8039
     },
     "styles/canvas.css": {
-      "sha256": "7c786360fdde01573d4fdff03f60813b4637168f97dcfadad3a4f0af3eeb0f4a",
-      "bytes": 103183
+      "sha256": "36d22f785bd27d8a794fe3f354a38966ecae951c69b502703b921d5e6996209d",
+      "bytes": 104254
     },
     "styles/direct_transfer.css": {
       "sha256": "d7941382684a0b63854865017c83be5126f84a7201f5132ddb984a62e210b13e",

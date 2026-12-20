@@ -25,6 +25,9 @@ from tools.qt_bluetooth_build import SOURCE_FILES
 
 HOOK_NAME = "cangoo_acceptance_runtime"
 HOOK_ENV = "CANGOO_ACCEPTANCE_RUNTIME_HOOK"
+IDENTITY_HOOK = "cangoo_inno_identity"
+IDENTITY_ENV = "CANGOO_INNO_IDENTITY_HOOK"
+UPDATE_HELPER = "cangoo_update.exe"
 INNO_SOURCE = ROOT / "packaging/windows"
 NATIVE_SOURCE = ROOT / "packaging/windows/native"
 
@@ -90,6 +93,24 @@ tempfile.tempdir = str(_root / "temp")
     return hook
 
 
+def identity_source(identity: dict, version: str, helper_digest: str) -> str:
+    """编译进主程序的安装身份和执行文件摘要，运行时不接受配置覆盖。"""
+    value = (identity["app_id"], version, helper_digest, identity.get("root", ""))
+    official = identity == acceptance_configuration(None)
+    return (f"import sys\nsys._cangoo_inno_identity = {value!r}\n"
+            f"sys._cangoo_official_updates = {official!r}\n")
+
+
+def verify_identity_hook(archive, identity: dict, version: str, digest: str) -> None:
+    if IDENTITY_HOOK not in archive.toc or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("主程序缺少更新身份")
+    code = marshal.loads(archive.extract(IDENTITY_HOOK))
+    expected = compile(identity_source(identity, version, digest), code.co_filename,
+                       "exec", dont_inherit=True, optimize=0)
+    if code != expected:
+        raise ValueError("主程序的更新身份与安装包不一致")
+
+
 def frozen_hook_hashes(payload: Path, root: Path | None) -> dict[str, str]:
     """反读两个冻结程序，防止验收仅隔离了构建进程。"""
     from PyInstaller.archive.readers import CArchiveReader
@@ -127,7 +148,7 @@ def installer_source_paths() -> tuple[Path, ...]:
              "packaging/windows/requirements.txt", "packaging/windows/third_party_sources.md"}
     names.update("packaging/windows/native/" + name for name in (
         "inno_support.cpp", "inno_support.h", "install_location.cpp", "install_location.h",
-        "user_data_cleanup.cpp", "user_data_cleanup.h", "user_identity.h", "LICENSE"))
+        "user_data_cleanup.cpp", "user_data_cleanup.h", "user_identity.h", "update_handoff.cpp", "LICENSE"))
     return tuple(sorted(Path(name) for name in names))
 
 
@@ -176,9 +197,11 @@ def acceptance_version_payload(payload: Path, output: Path, version: str) -> Pat
 
 
 def build(output: Path, iscc: Path, compiler: Path, *, acceptance_root: Path | None = None,
-          test_versions: tuple[str, ...] = ()) -> Path:
+          test_versions: tuple[str, ...] = (), private_candidate: bool = False) -> Path:
     version, _file_version = read_product_version()
     identity = acceptance_configuration(acceptance_root)
+    if private_candidate:
+        identity["private_candidate"] = True
     versions = test_versions or (version,)
     if test_versions and acceptance_root is None:
         raise ValueError("测试安装器版本只能用于隔离验收构建")
@@ -205,7 +228,7 @@ def build(output: Path, iscc: Path, compiler: Path, *, acceptance_root: Path | N
     shutil.copy2(iscc.parent / tool_lock["license"], inno_license)
     env = {**os.environ, "TEMP": str(output / "temp"), "TMP": str(output / "temp"),
            "PYINSTALLER_CONFIG_DIR": str(output / "cache"), "PYTHONDONTWRITEBYTECODE": "1"}
-    for name in ("CL", "_CL_", HOOK_ENV):
+    for name in ("CL", "_CL_", HOOK_ENV, IDENTITY_ENV):
         env.pop(name, None)
     hook = write_runtime_hook(acceptance_root, output / "hooks") if acceptance_root else None
     if hook:
@@ -221,16 +244,32 @@ def build(output: Path, iscc: Path, compiler: Path, *, acceptance_root: Path | N
             subprocess.run(arguments, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
 
     execute([sys.executable, "-B", "tools/build_web_frontend.py", "--product-only", "--check"], "frontend")
-    execute([sys.executable, "-B", "-m", "PyInstaller", "--distpath", str(output / "dist"),
-             "--workpath", str(output / "work"), "packaging/windows/cangoo.spec"], "freeze")
-    payload = output / "dist/Cangoo"
-    embedded_hooks = frozen_hook_hashes(payload, acceptance_root)
     config = ("#define CANGOO_CLEANUP_ACCEPTANCE 1\n#define CANGOO_CLEANUP_TEST_ROOT LR\"(" + identity["data_root"] + ")\"\n"
               "#define CANGOO_INNO_TEST_ROOT LR\"(" + identity["locations"] + ")\"\n"
               "#define CANGOO_INSTALL_MACHINE_LEAF L\"" + identity["machine_leaf"] + "\"\n"
               if acceptance_root else "#define CANGOO_CLEANUP_PRODUCTION 1\n")
     config_path = output / "native_config.h"
+    config += '#define CANGOO_UPDATE_APP_ID L"' + identity["app_id"] + '"\n'
     config_path.write_text(config, encoding="utf-8", newline="\n")
+    helper = output / UPDATE_HELPER
+    execute([str(compiler), "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/utf-8", "/MT", "/O2",
+             "/DUNICODE", "/D_UNICODE", "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN", "/D_WIN32_WINNT=0x0a00",
+             "/FI" + str(config_path), str(NATIVE_SOURCE / "update_handoff.cpp"),
+             "/Fo" + str(output / "obj") + "/", "/Fe" + str(helper), "/link", "/SUBSYSTEM:WINDOWS",
+             "shell32.lib", "ole32.lib", "uuid.lib", "advapi32.lib", "user32.lib", "bcrypt.lib"], "update_helper")
+    digest = sha256(helper)
+    identity_hook = output / "hooks" / (IDENTITY_HOOK + ".py")
+    identity_hook.parent.mkdir(exist_ok=True)
+    identity_hook.write_text(identity_source(identity, version, digest), encoding="utf-8", newline="\n")
+    env[IDENTITY_ENV] = str(identity_hook)
+    execute([sys.executable, "-B", "-m", "PyInstaller", "--distpath", str(output / "dist"),
+             "--workpath", str(output / "work"), "packaging/windows/cangoo.spec"], "freeze")
+    payload = output / "dist/Cangoo"
+    embedded_hooks = frozen_hook_hashes(payload, acceptance_root)
+    from PyInstaller.archive.readers import CArchiveReader
+    staged_helper = payload / "_internal" / UPDATE_HELPER
+    shutil.copy2(helper, staged_helper)
+    verify_identity_hook(CArchiveReader(str(payload / "Cangoo.exe")), identity, version, sha256(staged_helper))
     support = output / "cangoo_inno_support.dll"
     execute([str(compiler), "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/utf-8", "/MT", "/LD",
              "/DUNICODE", "/D_UNICODE", "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN", "/D_WIN32_WINNT=0x0a00",
@@ -291,13 +330,14 @@ def main() -> int:
     parser.add_argument("--iscc", type=Path, required=True, help="已核官方来源的 Inno 7.1 ISCC.exe")
     parser.add_argument("--compiler", type=Path, required=True, help="已配置 x64 INCLUDE/LIB 的 MSVC cl.exe")
     parser.add_argument("--acceptance-root", type=Path, help="编译固定隔离根与独立安装身份")
+    parser.add_argument("--private-candidate", action="store_true", help="构建不接收正式更新的私有候选")
     parser.add_argument("--test-version", action="append", default=[], help="仅隔离验收可覆盖安装器版本，可重复")
     args = parser.parse_args()
     if Path(sys.prefix).resolve() != (WORKSPACE / ".venv").resolve():
         parser.error("请使用项目 .venv/Scripts/python.exe 执行")
     try:
         build(args.output, args.iscc, args.compiler, acceptance_root=args.acceptance_root,
-              test_versions=tuple(args.test_version))
+              test_versions=tuple(args.test_version), private_candidate=args.private_candidate)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     return 0

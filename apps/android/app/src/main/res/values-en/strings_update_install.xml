@@ -1,0 +1,22 @@
+<resources>
+    <string name="install_title">Install Cangoo update</string>
+    <string name="install_closing">Locking and closing your vault…</string>
+    <string name="install_permission">Allow Cangoo to install apps in system settings.</string>
+    <string name="install_writing">Sending the update to Android…</string>
+    <string name="install_waiting">Waiting for Android to confirm…</string>
+    <string name="install_system">Follow the system instructions to finish. Closing Cangoo will not cancel an installation that Android has taken over.</string>
+    <string name="install_handed_off">Android received the installer. If you cancelled, you can try again from updates. Cangoo will check the version when reopened.</string>
+    <string name="install_progress">%1$d%%</string>
+    <string name="install_leave">Exit Cangoo</string>
+    <string name="install_return">Back to Cangoo</string>
+    <string name="install_lock_failed">Installation stopped because security cleanup did not finish. Check your vault and clipboard before trying again.</string>
+    <string name="install_permission_needed">Installation permission was not granted. Tap “Exit and install” again to allow it.</string>
+    <string name="install_interrupted">Installation interrupted. Go back to updates and tap “Exit and install” again.</string>
+    <string name="install_in_progress">Android is still processing a previous installation. Wait until it finishes before trying again.</string>
+    <string name="install_verification_failed">The package has changed or is incompatible with this device. Check for updates again.</string>
+    <string name="install_storage_failed">Could not write the update. Check available storage and try again.</string>
+    <string name="install_failed">Android could not finish installing. Retry from updates or download manually.</string>
+    <string name="install_blocked">Android blocked installation. Check device restrictions and try again.</string>
+    <string name="install_aborted">Installation was cancelled or stopped by Android. You can try again from updates.</string>
+    <string name="install_check_on_reopen">Android finished installing. Cangoo will verify the version when you open it again.</string>
+</resources>

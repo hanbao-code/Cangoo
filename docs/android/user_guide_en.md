@@ -1,4 +1,4 @@
-# Cangoo for Android 1.0.2 — User Guide
+# Cangoo for Android 1.0.3 — User Guide
 
 [简体中文](user_guide_zh.md) · [Project home](../../README.md) · [Release notes](../../release_notes.md) · [Third-party sources and licenses](../../third_party/android/README.md)
 
@@ -141,9 +141,11 @@ If a status cannot be read, check it in system settings. Battery and background 
 
 ## Check for updates and get help
 
-While connected to the internet, choose Check for updates in Settings or Help → About Cangoo. Automatic checks are enabled by default with a one-day interval (24 hours). After the chosen number of days has passed since the last check, Cangoo checks on the next startup. A failed check also starts this interval. You can change the interval, or turn automatic checks off and still check manually.
-When a new version is found, read its notes and release page. You can ignore reminders for seven days or for that version; this affects only its automatic reminders on this device. Retry a failed check. Failure does not mean the app is up to date. Update checks connect to GitHub to read public release information. The requests contain no vault contents or master password. You decide whether to download and install.
-Help also lets you read the open-source license and third-party notices again. The contact entry in About Cangoo opens through the system browser or a suitable app.
-Before updating, replacing the phone, uninstalling or clearing app data, make and verify an independent encrypted backup. When asking for help, provide the app version, steps and an error message without secrets. Do not send real passwords, vaults, backup files or sensitive screenshots.
+While online, tap Check for updates in Settings or Help → About Cangoo. Automatic checks are on by default. Cangoo checks at the next startup at least 24 hours after the last attempt, even if it failed. You can change the interval or check manually at any time.
+If you are using 1.0.2 or earlier, make and verify an encrypted backup, then install the new APK manually over your existing app. Keep the app and its data in place. Starting with 1.0.3, official builds can download future updates in Cangoo.
+Update available shows the new version number. Tap View details to read the release notes. Dismissing the notice closes only this reminder. On supported release builds, tap Download to have Cangoo select the installer. Download manually opens the release page so you can download and install the update yourself. Checks and downloads use public GitHub releases. Requests contain no vault contents or master password.
+Automatic downloads are off by default. Turn them on to use unmetered networks or allow metered networks too. Turning off automatic checks also pauses automatic downloads. Snoozing or ignoring a version pauses its automatic reminders and downloads. If you cancel a download, tap Download or Download again to get that version. Retrying starts from the beginning.
+Before updating, replacing the phone, uninstalling or clearing app data, make and verify an independent encrypted backup. After verification, choose Later or save your changes and tap Exit and install. Cangoo locks the vault first. You may need to allow Cangoo to install apps in system settings. Return and confirm the system prompt. If cancelled or interrupted, check the installed version and tap Exit and install again if needed.
+Help also includes the open-source license and third-party notices. The contact entry in About Cangoo opens the system browser or a suitable app. When asking for help, provide the app version, steps and an error message without secrets. Do not send real passwords, vaults, backup files or sensitive screenshots.
 
 For security issues, follow the [security reporting instructions](../../SECURITY.md).

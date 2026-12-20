@@ -37,6 +37,7 @@ from .editor_window import EditorWindowController
 from .quickbar import NativeQuickbarController, QuickbarFocusPort
 from .resources import ProductResourceCatalog
 from .update_controller import UpdateController
+from .update_packages import installed_updates
 
 
 _READ_PASSWORD_INPUT_SELECTION = r"""
@@ -408,10 +409,13 @@ class ProductRuntime(QObject):
         version_resource = ProductResourceCatalog().payload_for_url(QUrl("pdm://app/assets/help/content.json"))
         if version_resource is None:
             raise RuntimeError("installed version resource is unavailable")
+        installed_version = json.loads(version_resource.content)["version"]
+        update_services = installed_updates(self, isolation, installed_version)
         self.updates = UpdateController(
             self.adapter.update_state_store(), self.adapter.submit_update_storage,
-            json.loads(version_resource.content)["version"], self,
+            installed_version, self,
             client_factory=update_client_factory,
+            package_services=update_services,
         )
         self._startup_update_check = startup_update_check
         self.adapter.bind_update_controller(self.updates)
@@ -470,6 +474,12 @@ class ProductRuntime(QObject):
         self.renderer_security_port = RendererBridgeSecurityPort(self)
         self._attached_page: QWebEnginePage | None = None
 
+        if update_services:
+            host.security.register(
+                SecurityCleanupPhase.STOP_ACTIVITY,
+                "m4.update.abort",
+                lambda _context: self.updates.packages.abort_install(),
+            )
         host.security.register(
             SecurityCleanupPhase.STOP_ACTIVITY,
             "m4.quickbar.stop",

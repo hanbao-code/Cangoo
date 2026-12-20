@@ -56,6 +56,26 @@ def _default_state() -> dict[str, object]:
     }
 
 
+def download_defaults() -> dict:
+    return {
+        "schema": 1, "autoDownload": False, "allowMetered": False,
+        "handledVersion": "", "pendingVersion": "",
+    }
+
+
+def _download_settings(settings: dict) -> dict:
+    # 独立的设置组使旧客户端仍然可以读取并保留原版检查策略。
+    value = settings.get("update_download", download_defaults())
+    if (type(value) is not dict or set(value) != set(download_defaults())
+            or type(value["schema"]) is not int or value["schema"] != 1
+            or any(type(value[key]) is not bool for key in ("autoDownload", "allowMetered"))):
+        raise ValueError("无法确认更新下载设置")
+    for key in ("handledVersion", "pendingVersion"):
+        if value[key] != "":
+            _version(value[key])
+    return value.copy()
+
+
 def _state(settings: dict[str, object]) -> dict[str, object]:
     value = settings.get("update_check", _default_state())
     if type(value) is not dict or set(value) != set(_default_state()):
@@ -131,6 +151,27 @@ class UpdateStateStore:
             _state(settings)
 
         return self._compute(validate)
+
+    def download_settings(self, **changes) -> tuple[dict, dict]:
+        """在同一把文件锁中合并下载偏好，并返回同时读到的检查结果。"""
+        if not changes.keys() <= download_defaults().keys() - {"schema"}:
+            raise ValueError("未知的更新设置")
+
+        def compute(settings):
+            _state(settings)
+            value = _download_settings(settings)
+            if not changes:
+                return None
+            value.update(changes)
+            return {"update_download": _download_settings({"update_download": value})}
+
+        try:
+            _, saved = self._store.compute_values(compute)
+        except SettingsReadError as exc:
+            raise UpdateStateError("SETTINGS_UNAVAILABLE") from exc
+        except SettingsCommitError as exc:
+            raise UpdateStateError("SETTINGS_WRITE_FAILED") from exc
+        return _state(saved), _download_settings(saved)
 
     def _update(
         self,

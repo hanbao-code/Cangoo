@@ -35,6 +35,7 @@
     updateState: null,
     updatePending: new Map(),
     queuedUpdatePolicy: null,
+    queuedDownloadPolicy: null,
     updateError: '',
     updateNoticeKey: '',
     pendingChoose: '',
@@ -17169,6 +17170,7 @@
       if (updateAction) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        if (!event.isTrusted && ['allow-once', 'install'].includes(updateAction.dataset.updateAction)) return;
         handleProductUpdate(updateAction);
         return;
       }
@@ -17766,13 +17768,21 @@
   }
 
   function normalizeUpdateState(value) {
-    const keys = ['autoNotice', 'available', 'currentVersion', 'enabled', 'error',
-      'intervalDays', 'lastAttemptMs', 'publishedAt', 'releaseNotes', 'releaseTag',
-      'releaseVersion', 'remindAfterMs', 'reminder', 'resultAtMs', 'revision',
+    const keys = ['allowMetered', 'autoDownload', 'autoNotice', 'available', 'canDownload',
+      'currentVersion', 'enabled', 'error', 'intervalDays', 'lastAttemptMs', 'packageError',
+      'packageReceived', 'packageStatus', 'packageTotal', 'publishedAt', 'releaseNotes',
+      'releaseTag', 'releaseVersion', 'remindAfterMs', 'reminder', 'resultAtMs', 'revision',
       'settingsReady', 'status'];
     if (!hasExactKeys(value, keys)) return null;
-    if (!['settingsReady', 'enabled', 'available', 'autoNotice'].every(key => typeof value[key] === 'boolean') ||
+    if (!['settingsReady', 'enabled', 'available', 'autoNotice', 'canDownload', 'autoDownload', 'allowMetered']
+          .every(key => typeof value[key] === 'boolean') ||
         !['revision', 'lastAttemptMs', 'resultAtMs', 'remindAfterMs'].every(key => Number.isSafeInteger(value[key]) && value[key] >= 0) ||
+        !['packageReceived', 'packageTotal'].every(key => Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 536870912) ||
+        value.packageReceived > value.packageTotal ||
+        !['IDLE', 'INSPECTING', 'PREPARING', 'WAITING_NETWORK', 'CONFIRM_METERED', 'DOWNLOADING', 'VERIFYING',
+          'READY', 'RECHECKING', 'CONFIRMING', 'REMOVING', 'FAILED', 'CANCELLED', 'UPDATED'].includes(value.packageStatus) ||
+        !['NONE', 'NETWORK', 'TIMEOUT', 'UNAVAILABLE', 'INVALID', 'STORAGE', 'BUSY', 'CANCELLED', 'METERED',
+          'EXPIRED', 'SETTINGS', 'INSTALL'].includes(value.packageError) ||
         !Number.isInteger(value.intervalDays) || value.intervalDays < 1 || value.intervalDays > 2147483647 ||
         !['IDLE', 'CHECKING', 'UPDATE_AVAILABLE', 'UP_TO_DATE', 'NO_RELEASE', 'FAILED'].includes(value.status) ||
         !['NONE', 'SETTINGS_UNAVAILABLE', 'SETTINGS_WRITE_FAILED', 'NETWORK', 'TIMEOUT', 'INCOMPLETE', 'INVALID_RESPONSE', 'RATE_LIMITED', 'CANCELLED'].includes(value.error) ||
@@ -17817,6 +17827,7 @@
   const UPDATE_METHODS = {
     state: 'getUpdateStateV1', check: 'checkUpdatesV1', policy: 'setUpdatePolicyV1',
     reminder: 'setUpdateReminderV1', open: 'openUpdateReleaseV1',
+    downloadPolicy: 'setUpdateDownloadPolicyV1', package: 'updatePackageV1',
   };
 
   function requestProductUpdate(action, args = [], silent = false) {
@@ -17841,6 +17852,8 @@
     runtime.updatePending.delete(action);
     const queued = action === 'policy' ? runtime.queuedUpdatePolicy : null;
     if (action === 'policy') runtime.queuedUpdatePolicy = null;
+    const nextDownload = action === 'downloadPolicy' ? runtime.queuedDownloadPolicy : null;
+    if (action === 'downloadPolicy') runtime.queuedDownloadPolicy = null;
     const valid = errorCode === 'OK' && (action === 'open' ? hasExactKeys(result, []) : normalizeUpdateState(result));
     const policySaved = action === 'policy' && valid && result.settingsReady &&
       !['SETTINGS_UNAVAILABLE', 'SETTINGS_WRITE_FAILED'].includes(result.error) &&
@@ -17860,6 +17873,11 @@
       if (action !== 'open') acceptUpdateState(pageEpoch, result);
     }
     if (policySaved && queued) submitUpdatePolicy(...queued);
+    if (nextDownload && valid && result.settingsReady && result.canDownload && result.enabled &&
+        !['SETTINGS_UNAVAILABLE', 'SETTINGS_WRITE_FAILED'].includes(result.error) && result.packageError !== 'SETTINGS' &&
+        result.autoDownload === pending.args[0] && result.allowMetered === pending.args[1]) {
+      submitDownloadPolicy(...nextDownload);
+    }
     renderProductUpdates();
   }
 
@@ -17896,8 +17914,31 @@
     submitUpdatePolicy(updatePolicyIntent()[0], days);
   }
 
+  function submitDownloadPolicy(autoDownload, allowMetered) {
+    const update = runtime.updateState;
+    if (!update?.settingsReady || !update.canDownload || !update.enabled) return;
+    const pending = runtime.updatePending.get('downloadPolicy');
+    if (pending) {
+      runtime.queuedDownloadPolicy = pending.args[0] === autoDownload && pending.args[1] === allowMetered
+        ? null : [autoDownload, allowMetered];
+    } else if (autoDownload !== update.autoDownload || allowMetered !== update.allowMetered) {
+      requestProductUpdate('downloadPolicy', [autoDownload, allowMetered]);
+    }
+  }
+
+  function updateInstallBlocker() {
+    if (noteDraftDirty() || runtime.editorInstanceId || runtime.editorIntentId ||
+        runtime.createModalActive || runtime.editModalActive || runtime.noteCreateModalActive) return 'saveFirst';
+    if (runtime.transferOpening || runtime.backup || runtime.pendingChangeKey || runtime.changeKeyModalActive ||
+        runtime.pendingOpen || runtime.pendingLock || runtime.pendingChoose || runtime.pendingRecent ||
+        runtime.pendingRemove || runtime.pendingCreate || runtime.pendingEditOpen || runtime.pendingEditSave ||
+        runtime.pendingDeletePrepare || runtime.pendingDeleteCommit || runtime.pendingFavorite || runtime.pendingRecoveryMark ||
+        noteWritePending() || byId('active-modal')) return 'busy';
+    return '';
+  }
+
   function handleProductUpdate(button) {
-    if (!runtime.ready || button.disabled || button.dataset.pdmM4Disabled === 'true' || document.hidden) return;
+    if (!runtime.ready || button.disabled || button.hidden || button.dataset.pdmM4Disabled === 'true' || document.hidden) return;
     const action = button.dataset.updateAction, update = runtime.updateState;
     if (action === 'details') {
       switchProductView('help');
@@ -17913,9 +17954,32 @@
       const [enabled, days] = updatePolicyIntent();
       return submitUpdatePolicy(!enabled, days);
     }
+    if (['auto-download', 'allow-metered'].includes(action) && update?.canDownload) {
+      const [automatic, metered] = runtime.queuedDownloadPolicy || runtime.updatePending.get('downloadPolicy')?.args ||
+        [update.autoDownload, update.allowMetered];
+      if (action === 'auto-download') return submitDownloadPolicy(!automatic, metered);
+      if (automatic) return submitDownloadPolicy(automatic, !metered);
+      return;
+    }
     if (!update?.available) return;
     if (action === 'open') return requestProductUpdate('open', [update.releaseTag]);
-    if (action === 'snooze' || action === 'ignore') requestProductUpdate('reminder', [update.releaseTag, action === 'snooze' ? 'SNOOZE' : 'IGNORE']);
+    if (action === 'snooze' || action === 'ignore') return requestProductUpdate('reminder', [update.releaseTag, action === 'snooze' ? 'SNOOZE' : 'IGNORE']);
+    if (!update.canDownload || !button.checkVisibility() || !['LOCKED', 'UNLOCKED'].includes(runtime.state) ||
+        !['settings', 'help'].includes(state.currentNav) || !button.closest('.page.active')) return;
+    if (action === 'later') return deferUpdate(button);
+    const packageAction = {
+      download: 'DOWNLOAD', 'allow-once': 'ALLOW_ONCE', 'cancel-download': 'CANCEL',
+      'remove-package': 'REMOVE', install: 'INSTALL',
+    }[action];
+    if (!packageAction) return;
+    if (packageAction === 'INSTALL') {
+      const blocker = updateInstallBlocker();
+      if (blocker) {
+        showToast(updateLabels()[blocker], 'info');
+        return;
+      }
+    }
+    requestProductUpdate('package', [update.releaseTag, packageAction]);
   }
 
   function requestContactSupport(button) {
@@ -18150,6 +18214,7 @@
       runtime.updateState = null;
       runtime.updatePending.clear();
       runtime.queuedUpdatePolicy = null;
+      runtime.queuedDownloadPolicy = null;
       runtime.updateError = '';
       runtime.updateNoticeKey = '';
       clearContactSupport();

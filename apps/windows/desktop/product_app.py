@@ -223,7 +223,19 @@ def _run_product_window(application, window) -> int:
         and (cleanup.complete or clipboard_resolved)
         and (not window.exit_teardown_failures or clipboard_resolved)
     )
-    return 0 if clean_exit else PRODUCT_RUNTIME_FAILURE_EXIT_CODE
+    if not clean_exit:
+        return PRODUCT_RUNTIME_FAILURE_EXIT_CODE
+    runtime = getattr(window, "m4_runtime", None)
+    # 剪贴板重试可以完成普通退出，但重试期间已撤下电源及锁屏观察。
+    # 不能把迟来的清理成功当作仍然有效的安装同意。
+    if runtime is not None and cleanup.complete and not window.exit_teardown_failures:
+        install = runtime.updates.take_install()
+        if install is not None:
+            from desktop.application.update_install import launch_install
+
+            if not launch_install(install):
+                return PRODUCT_RUNTIME_FAILURE_EXIT_CODE
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

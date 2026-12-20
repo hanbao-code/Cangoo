@@ -17,8 +17,10 @@
 
 | 平台 | 版本 | 系统要求 | 安装方式 |
 |---|---|---|---|
-| Windows | 1.1.2 | Windows 10（1809及以上）或 Windows 11，x64 | 运行安装包，或完整解压便携包后运行 |
-| Android | 1.0.2 | Android 10及以上，arm64 | 下载并安装 APK |
+| Windows | [1.1.3](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.1.3) | Windows 10（1809及以上）或 Windows 11，x64 | 运行安装包，或完整解压便携包后运行 |
+| Android | [1.0.3](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.3) | Android 10及以上，arm64 | 下载并安装 APK |
+
+**从旧版升级，请先做一次加密备份，再手动安装本版。** 安卓请直接安装 APK，保留原应用。以后有新版时，Windows 安装版和安卓版可在小仓内点“下载”。自动下载默认关闭，每次安装都要由你确认。便携版仍需手动下载 ZIP 并保留原有资料。
 
 文件及 SHA-256 校验清单见[发行页面](https://github.com/hanbao-code/Cangoo/releases)。Windows 文件未使用代码签名，系统可能提示发行者未知；请核对来源和校验值。
 
@@ -30,7 +32,7 @@
 
 密码库保存在你的设备上，查看、编辑和密码强度分析均在本机完成。小仓不提供云端密码库，也无法找回主密码或备份密码，请定期备份并分别保管密码和文件。
 
-版本检查读取 GitHub 的公开发行信息，不发送密码库内容或主密码，可在设置中关闭自动检查。设备传输由双方确认后加密发送，接收端核对并确认导入后才写入密码库，不会自动持续同步。
+版本检查和更新下载访问 GitHub 公开发行服务，不发送密码库内容或主密码，可在设置中关闭自动检查。设备传输由双方确认后加密发送，接收端核对并确认导入后才写入密码库，不会自动持续同步。
 
 ## 反馈与许可
 
@@ -57,8 +59,10 @@ Cangoo is a local password manager for Windows and Android, with encrypted notes
 
 | Platform | Version | Requirements | Installation |
 |---|---|---|---|
-| Windows | 1.1.2 | Windows 10 version 1809 or later, or Windows 11; x64 | Run the installer, or fully extract and run the portable edition |
-| Android | 1.0.2 | Android 10 or later; arm64 | Download and install the APK |
+| Windows | [1.1.3](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.1.3) | Windows 10 version 1809 or later, or Windows 11; x64 | Run the installer, or fully extract and run the portable edition |
+| Android | [1.0.3](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.3) | Android 10 or later; arm64 | Download and install the APK |
+
+**Upgrading from an older version? Make an encrypted backup and install this release manually.** On Android, install the APK over the existing app. For future releases, select Download in the installed Windows edition or the Android app. Automatic downloads are off by default. Every installation requires your confirmation. For the portable edition, download the ZIP manually and keep your existing data.
 
 Files and SHA-256 checksums are on the [releases page](https://github.com/hanbao-code/Cangoo/releases). Windows files are not code-signed and may trigger an unknown-publisher warning. Check the source and checksum before installation.
 
@@ -70,7 +74,7 @@ Device transfer requires Windows 1.1.1, Android 1.0.1 or later compatible versio
 
 Vaults are stored on your devices. Viewing, editing and password-strength analysis take place locally. Cangoo provides neither cloud vault storage nor master-password or backup-password recovery. Back up regularly and keep backup passwords separately from the files.
 
-Update checks read public release information from GitHub without sending vault contents or master passwords. Automatic checks can be disabled in Settings. Device transfers are encrypted after both sides confirm; received records are written to the vault only after you review and confirm the import. Transfers do not keep vaults synchronized afterwards.
+Update checks and downloads use public GitHub releases without sending vault contents or master passwords. Automatic checks can be disabled in Settings. Device transfers are encrypted after both sides confirm; received records are written to the vault only after you review and confirm the import. Transfers do not keep vaults synchronized afterwards.
 
 ### Feedback and license
 

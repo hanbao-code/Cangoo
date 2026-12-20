@@ -9,11 +9,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import app.cangoo.android.BuildConfig
+import app.cangoo.android.data.AndroidUpdateDownloads
 import app.cangoo.android.data.GitHubReleaseTransport
 import app.cangoo.android.data.PublicRelease
 import app.cangoo.android.data.ReleaseRequest
 import app.cangoo.android.data.ReleaseCheckException
 import app.cangoo.android.data.ReleaseTransport
+import app.cangoo.android.data.UpdateDownloads
+import app.cangoo.android.data.VerifiedDownload
 import app.cangoo.android.data.publicVersionCompare
 import app.cangoo.android.data.releasePageUrl
 import kotlinx.coroutines.CancellationException
@@ -28,7 +31,9 @@ import kotlin.coroutines.coroutineContext
 internal enum class UpdateCheckStatus { IDLE, AVAILABLE, CURRENT, NO_RELEASE, FAILED }
 internal enum class UpdateCheckFailure { SETTINGS, REGISTRATION, QUERY, SAVE, SAVE_UNKNOWN }
 
-internal data class UpdateCheckPolicy(val enabled: Boolean, val intervalDays: Int)
+internal data class UpdateCheckPolicy(
+    val enabled: Boolean, val intervalDays: Int, val autoDownload: Boolean = false, val allowMetered: Boolean = false,
+)
 
 internal data class UpdateCheckUiState(
     val enabled: Boolean = true,
@@ -43,7 +48,13 @@ internal data class UpdateCheckUiState(
     val checkedAtMillis: Long? = null,
     val failure: UpdateCheckFailure? = null,
     val automaticPrompt: Boolean = false,
-)
+    val autoDownload: Boolean = false,
+    val allowMetered: Boolean = false,
+    val canDownload: Boolean = false,
+    val installedVersion: String? = null,
+) {
+    val policy: UpdateCheckPolicy get() = pendingPolicy ?: UpdateCheckPolicy(enabled, intervalDays, autoDownload, allowMetered)
+}
 
 internal class UpdateCheckController(
     private val store: UpdateCheckStore,
@@ -54,11 +65,20 @@ internal class UpdateCheckController(
         publicVersionCompare(currentVersion, currentVersion) == null,
     private val architecture: String = BuildConfig.FLAVOR,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val downloads: UpdateDownloads? = null,
 ) {
-    constructor(context: Context, scope: CoroutineScope) : this(UpdateCheckStore(context), scope)
+    constructor(context: Context, scope: CoroutineScope) : this(UpdateCheckStore(context), scope,
+        downloads = AndroidUpdateDownloads(context.applicationContext))
 
     var state by mutableStateOf(UpdateCheckUiState())
         private set
+    val packages: UpdatePackageController = UpdatePackageController(store, scope, downloads, clock, { state }) { failure ->
+        when {
+            failure !is UpdateCheckWriteException -> invalidateSettings(UpdateCheckFailure.SETTINGS)
+            failure.outcomeUnverified -> invalidateSettings()
+            else -> state = state.copy(failure = UpdateCheckFailure.SAVE)
+        }
+    }
     private var started = false
     @Volatile private var closed = false
     @Volatile private var run = 0L
@@ -70,7 +90,23 @@ internal class UpdateCheckController(
     private var pendingManualCheck = false
     private var queuedPolicy: PolicyPatch? = null
 
-    private data class PolicyPatch(val enabled: Boolean?, val intervalDays: Int?)
+    private data class PolicyPatch(
+        val enabled: Boolean? = null, val intervalDays: Int? = null,
+        val autoDownload: Boolean? = null, val allowMetered: Boolean? = null,
+    ) {
+        fun apply(saved: UpdateCheckPolicy) = UpdateCheckPolicy(enabled ?: saved.enabled, intervalDays ?: saved.intervalDays,
+            autoDownload ?: saved.autoDownload, allowMetered ?: saved.allowMetered)
+    }
+
+    fun bindInstaller(canInstall: () -> Boolean, install: (VerifiedDownload) -> Boolean) =
+        packages.bindInstaller(canInstall, install)
+    fun unbindInstaller(token: Long) = packages.unbindInstaller(token)
+    fun setForeground(visible: Boolean) = packages.setForeground(visible)
+    fun cancelInstallCheck() = packages.cancelInstallCheck()
+    fun install(tag: String) = packages.install(tag)
+    fun installedUpdateResult(version: String) {
+        if (!closed && !isDevelopment && version == currentVersion) state = state.copy(installedVersion = version)
+    }
 
     fun start() {
         if (started || closed) return
@@ -87,12 +123,19 @@ internal class UpdateCheckController(
             var loaded = false
             try {
                 val saved = withContext(Dispatchers.IO) { store.read() }
+                val supported = !isDevelopment && architecture == "arm64" && withContext(Dispatchers.IO) {
+                    try { downloads?.supported() == true }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { false }
+                }
                 if (!closed) {
                     val cachedAt = saved.checkedAtMillis.takeIf { saved.checkedArchitecture == architecture }
                     val cachedRelease = saved.release.takeIf { cachedAt != null }
                     state = state.copy(enabled = saved.enabled, intervalDays = saved.intervalDays, settingsReady = true,
+                        canDownload = supported, autoDownload = saved.autoDownload, allowMetered = saved.allowMetered,
                         lastAttemptMillis = saved.lastAttemptMillis, release = cachedRelease, checkedAtMillis = cachedAt,
                         status = resultStatus(cachedRelease, cachedAt), failure = null)
+                    packages.select(saved, fresh = false)
                     loaded = true
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -106,7 +149,7 @@ internal class UpdateCheckController(
     fun checkManually() { check(manual = true) }
 
     private fun check(manual: Boolean) {
-        if (closed || !state.settingsReady) return
+        if (closed || !state.settingsReady || packages.state.step == UpdateStep.RECHECKING) return
         if (state.saving) {
             if (manual && state.pendingPolicy != null) {
                 if (queryJob?.isActive == true) manualRequested = true
@@ -151,9 +194,11 @@ internal class UpdateCheckController(
                 }
                 if (!current(serial)) return@launch
                 val status = resultStatus(saved.release, saved.checkedAtMillis)
-                state = state.copy(release = saved.release, checkedAtMillis = saved.checkedAtMillis,
+                // 成功结果先结束本次查询。即使本地包检查没有挂起，也能按同一份已确认设置判断预下载。
+                state = state.copy(checking = false, release = saved.release, checkedAtMillis = saved.checkedAtMillis,
                     status = status, failure = null, automaticPrompt = !manualRequested && saved.enabled &&
                         status == UpdateCheckStatus.AVAILABLE && release != null && !saved.suppresses(release.version, checkedAt))
+                packages.select(saved, fresh = true)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 if (current(serial)) {
@@ -172,29 +217,37 @@ internal class UpdateCheckController(
         }
     }
 
-    fun saveSettings(enabled: Boolean? = null, intervalDays: Int? = null) {
+    fun saveSettings(enabled: Boolean? = null, intervalDays: Int? = null, autoDownload: Boolean? = null, allowMetered: Boolean? = null) {
         if (closed || !state.settingsReady || state.saving && state.pendingPolicy == null ||
-            intervalDays != null && intervalDays <= 0 || enabled == null && intervalDays == null) return
+            intervalDays != null && intervalDays <= 0 || enabled == null && intervalDays == null && autoDownload == null && allowMetered == null ||
+            (autoDownload != null || allowMetered != null) && !state.canDownload) return
+        // 尚未落盘的选择只能收紧本次下载权限，扩大范围需等原子写入和读回。
+        if (allowMetered == false) packages.revokeMetered()
+        if (enabled == false || autoDownload == false) packages.stopAutomatic()
         val writing = state.pendingPolicy != null
-        val intent = state.pendingPolicy ?: UpdateCheckPolicy(state.enabled, state.intervalDays)
         val queued = queuedPolicy
-        queuedPolicy = PolicyPatch(enabled ?: queued?.enabled, intervalDays ?: queued?.intervalDays)
-        state = state.copy(saving = true, pendingPolicy = UpdateCheckPolicy(enabled ?: intent.enabled, intervalDays ?: intent.intervalDays))
+        val patch = PolicyPatch(enabled ?: queued?.enabled, intervalDays ?: queued?.intervalDays,
+            autoDownload ?: queued?.autoDownload, allowMetered ?: queued?.allowMetered)
+        queuedPolicy = patch
+        state = state.copy(saving = true, pendingPolicy = patch.apply(state.policy))
         if (writing) return
         settingsJob = scope.launch {
             var completed = false
             try {
                 while (!closed && state.settingsReady) {
-                    val patch = queuedPolicy ?: break
+                    val nextPatch = queuedPolicy ?: break
                     queuedPolicy = null
                     val saved = withContext(Dispatchers.IO) {
-                        store.update { latest -> latest.copy(enabled = patch.enabled ?: latest.enabled,
-                            intervalDays = patch.intervalDays ?: latest.intervalDays) }
+                        store.update { latest -> latest.copy(enabled = nextPatch.enabled ?: latest.enabled,
+                            intervalDays = nextPatch.intervalDays ?: latest.intervalDays,
+                            autoDownload = nextPatch.autoDownload ?: latest.autoDownload,
+                            allowMetered = nextPatch.allowMetered ?: latest.allowMetered) }
                     }
                     if (closed || !state.settingsReady) break
-                    val next = queuedPolicy
-                    val pending = UpdateCheckPolicy(next?.enabled ?: saved.enabled, next?.intervalDays ?: saved.intervalDays)
+                    val confirmed = UpdateCheckPolicy(saved.enabled, saved.intervalDays, saved.autoDownload, saved.allowMetered)
+                    val pending = queuedPolicy?.apply(confirmed) ?: confirmed
                     state = state.copy(enabled = saved.enabled, intervalDays = saved.intervalDays, pendingPolicy = pending,
+                        autoDownload = saved.autoDownload, allowMetered = saved.allowMetered,
                         failure = null, automaticPrompt = state.automaticPrompt && pending.enabled)
                 }
                 completed = !closed && state.settingsReady
@@ -219,7 +272,8 @@ internal class UpdateCheckController(
 
     fun ignoreVersion(forever: Boolean) {
         val release = state.release ?: return
-        if (closed || !state.settingsReady || state.saving || state.checking) return
+        if (closed || !state.settingsReady || state.saving || state.checking || packages.state.step == UpdateStep.RECHECKING) return
+        packages.stopAutomatic()
         state = state.copy(saving = true)
         settingsJob = scope.launch {
             try {
@@ -244,6 +298,7 @@ internal class UpdateCheckController(
     fun close() {
         if (closed) return
         closed = true
+        packages.close()
         queuedPolicy = null
         pendingManualCheck = false
         cancelQuery()
@@ -255,6 +310,7 @@ internal class UpdateCheckController(
     internal suspend fun awaitClosed() {
         kotlin.check(closed)
         cancelledJobs.toList().forEach { it.join() }
+        packages.awaitClosed()
     }
 
     private fun cancelQuery() {
@@ -267,11 +323,13 @@ internal class UpdateCheckController(
         state = state.copy(checking = false, automaticPrompt = false)
     }
 
-    private fun invalidateSettings() {
+    private fun invalidateSettings(failure: UpdateCheckFailure = UpdateCheckFailure.SAVE_UNKNOWN) {
+        packages.stopAutomatic()
+        packages.cancelInstallCheck()
         queuedPolicy = null
         pendingManualCheck = false
         cancelQuery()
-        state = state.copy(settingsReady = false, pendingPolicy = null, status = UpdateCheckStatus.FAILED, failure = UpdateCheckFailure.SAVE_UNKNOWN)
+        state = state.copy(settingsReady = false, pendingPolicy = null, status = UpdateCheckStatus.FAILED, failure = failure)
     }
 
     private fun current(serial: Long): Boolean = !closed && serial == run

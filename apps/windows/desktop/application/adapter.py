@@ -869,7 +869,8 @@ class ApplicationAdapter:
         if request.command_id is CommandId.C80:
             self._submit_contact_support(request, complete)
             return
-        if request.command_id in {CommandId.C82, CommandId.C83, CommandId.C84, CommandId.C85, CommandId.C86}:
+        if request.command_id in {CommandId.C82, CommandId.C83, CommandId.C84, CommandId.C85,
+                                  CommandId.C86, CommandId.C91, CommandId.C92}:
             self._submit_update_action(request, complete)
             return
         if request.command_id is CommandId.C04:

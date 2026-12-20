@@ -26,6 +26,9 @@ internal data class UpdateCheckPreferences(
     val checkedArchitecture: String? = null,
     val release: PublicRelease? = null,
     val ignoredVersions: Map<String, Long> = emptyMap(),
+    val autoDownload: Boolean = false,
+    val allowMetered: Boolean = false,
+    val handledVersion: String? = null,
 ) {
     init {
         require(intervalDays > 0)
@@ -41,7 +44,9 @@ internal data class UpdateCheckPreferences(
             releasePageUrl(it)
             Instant.parse(it.publishedAt)
             require(it.notes.codePointCount(0, it.notes.length) <= 4000)
+            require(it.packageSize >= 0)
         }
+        if (handledVersion != null) require(publicVersionCompare(handledVersion, handledVersion) == 0)
         ignoredVersions.forEach { (version, until) -> require(publicVersionCompare(version, version) == 0 && until >= 0) }
     }
 
@@ -113,9 +118,13 @@ internal class UpdateCheckStore private constructor(private val file: AtomicFile
         val text = StringWriter()
         JsonWriter(text).use { writer ->
             writer.beginObject()
-            writer.name("version").value(1L)
+            writer.name("version").value(2L)
             writer.name("enabled").value(value.enabled)
             writer.name("interval_days").value(value.intervalDays.toLong())
+            writer.name("auto_download").value(value.autoDownload)
+            writer.name("allow_metered").value(value.allowMetered)
+            writer.name("handled_version").value(value.handledVersion)
+            writer.name("package_size").value(value.release?.packageSize)
             writer.name("last_attempt_ms").value(value.lastAttemptMillis)
             writer.name("attempt_id").value(value.attemptId)
             writer.name("checked_at_ms").value(value.checkedAtMillis)
@@ -159,8 +168,13 @@ internal class UpdateCheckStore private constructor(private val file: AtomicFile
     private fun decode(text: String): UpdateCheckPreferences = JsonReader(StringReader(text)).use { reader ->
         reader.isLenient = false
         val names = mutableSetOf<String>()
+        var schema: Long? = null
         var enabled: Boolean? = null
         var days: Int? = null
+        var autoDownload = false
+        var allowMetered = false
+        var handledVersion: String? = null
+        var packageSize: Long? = null
         var lastAttempt: Long? = null
         var attempt: String? = null
         var checkedAt: Long? = null
@@ -172,9 +186,13 @@ internal class UpdateCheckStore private constructor(private val file: AtomicFile
             val name = reader.nextName()
             require(names.add(name))
             when (name) {
-                "version" -> require(reader.integer() == 1L)
-                "enabled" -> { require(reader.peek() == JsonToken.BOOLEAN); enabled = reader.nextBoolean() }
+                "version" -> schema = reader.integer()
+                "enabled" -> enabled = reader.boolean()
                 "interval_days" -> { val value = reader.integer(); require(value in 1..Int.MAX_VALUE.toLong()); days = value.toInt() }
+                "auto_download" -> autoDownload = reader.boolean()
+                "allow_metered" -> allowMetered = reader.boolean()
+                "handled_version" -> handledVersion = reader.nullableString()
+                "package_size" -> packageSize = reader.nullableLong()
                 "last_attempt_ms" -> lastAttempt = reader.nullableLong()
                 "attempt_id" -> attempt = reader.nullableString()
                 "checked_at_ms" -> checkedAt = reader.nullableLong()
@@ -208,8 +226,24 @@ internal class UpdateCheckStore private constructor(private val file: AtomicFile
         }
         reader.endObject()
         require(reader.peek() == JsonToken.END_DOCUMENT)
-        require(names == setOf("version", "enabled", "interval_days", "last_attempt_ms", "attempt_id", "checked_at_ms", "checked_architecture", "release", "ignored_versions"))
-        UpdateCheckPreferences(requireNotNull(enabled), requireNotNull(days), lastAttempt, attempt, checkedAt, checkedArchitecture, release, ignored.toMap())
+        val original = setOf("version", "enabled", "interval_days", "last_attempt_ms", "attempt_id",
+            "checked_at_ms", "checked_architecture", "release", "ignored_versions")
+        // 旧版只同意查版本；读取旧文件不能自动获得下载或计费网络许可。
+        when (schema) {
+            1L -> require(names == original)
+            2L -> {
+                require(names == original + setOf("auto_download", "allow_metered", "handled_version", "package_size"))
+                require((release == null) == (packageSize == null))
+            }
+            else -> throw IOException("未知检查设置版本。")
+        }
+        UpdateCheckPreferences(requireNotNull(enabled), requireNotNull(days), lastAttempt, attempt, checkedAt,
+            checkedArchitecture, release?.copy(packageSize = packageSize ?: 0), ignored.toMap(), autoDownload, allowMetered, handledVersion)
+    }
+
+    private fun JsonReader.boolean(): Boolean {
+        require(peek() == JsonToken.BOOLEAN)
+        return nextBoolean()
     }
 
     private fun JsonReader.integer(): Long {

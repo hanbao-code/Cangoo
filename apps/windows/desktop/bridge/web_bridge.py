@@ -102,6 +102,8 @@ class PdmBridgeV1(PdmBridgeBase):
     setUpdatePolicyCompletedV1 = Signal(str, int, int, str, int, int, "QVariant")
     setUpdateReminderCompletedV1 = Signal(str, int, int, str, int, int, "QVariant")
     openUpdateReleaseCompletedV1 = Signal(str, int, int, str, int, int, "QVariant")
+    setUpdateDownloadPolicyCompletedV1 = Signal(str, int, int, str, int, int, "QVariant")
+    updatePackageCompletedV1 = Signal(str, int, int, str, int, int, "QVariant")
 
     sessionStateChangedV1 = Signal(int, int, str, str, str)
     settingsChangedV1 = Signal(int, str, "QVariantMap")
@@ -305,6 +307,10 @@ class PdmBridgeV1(PdmBridgeBase):
             self.setUpdateReminderCompletedV1.emit(*values)
         elif command_id is CommandId.C86:
             self.openUpdateReleaseCompletedV1.emit(*values)
+        elif command_id is CommandId.C91:
+            self.setUpdateDownloadPolicyCompletedV1.emit(*values)
+        elif command_id is CommandId.C92:
+            self.updatePackageCompletedV1.emit(*values)
         else:
             raise RuntimeError("unknown frozen command")
 
@@ -2813,5 +2819,53 @@ class PdmBridgeV1(PdmBridgeBase):
                 requestId,
                 pageEpoch,
                 tag,
+            ),
+        )
+
+    @Slot(
+        "QVariant",
+        "QVariant",
+        "QVariant",
+        "QVariant",
+        result="QVariantMap",
+    )
+    def setUpdateDownloadPolicyV1(
+        self,
+        requestId: object,
+        pageEpoch: object,
+        autoDownload: object,
+        allowMetered: object,
+    ) -> dict[str, object]:
+        return self._submit_explicit(
+            CommandId.C91,
+            (
+                requestId,
+                pageEpoch,
+                autoDownload,
+                allowMetered,
+            ),
+        )
+
+    @Slot(
+        "QVariant",
+        "QVariant",
+        "QVariant",
+        "QVariant",
+        result="QVariantMap",
+    )
+    def updatePackageV1(
+        self,
+        requestId: object,
+        pageEpoch: object,
+        tag: object,
+        action: object,
+    ) -> dict[str, object]:
+        return self._submit_explicit(
+            CommandId.C92,
+            (
+                requestId,
+                pageEpoch,
+                tag,
+                action,
             ),
         )

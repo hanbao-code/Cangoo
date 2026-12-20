@@ -1,0 +1,22 @@
+<resources>
+    <string name="install_title">安装小仓更新</string>
+    <string name="install_closing">正在锁定并关闭密码库…</string>
+    <string name="install_permission">请在系统设置中允许小仓安装应用。</string>
+    <string name="install_writing">正在向系统提交安装包…</string>
+    <string name="install_waiting">正在等待系统确认…</string>
+    <string name="install_system">请按系统提示完成安装。退出小仓不会取消系统已接手的安装。</string>
+    <string name="install_handed_off">安装包已交给系统。若已取消，可回到更新页重新安装。下次打开小仓时会核对版本。</string>
+    <string name="install_progress">%1$d%%</string>
+    <string name="install_leave">退出小仓</string>
+    <string name="install_return">返回小仓</string>
+    <string name="install_lock_failed">安全清理未完成，已停止安装。请检查密码库和剪贴板后重试。</string>
+    <string name="install_permission_needed">未获得安装权限。重新点击“退出并安装”可再次授权。</string>
+    <string name="install_interrupted">本次安装已中断。请回到更新页，重新点击“退出并安装”。</string>
+    <string name="install_in_progress">上一次安装仍由系统处理，请等待结果后再试。</string>
+    <string name="install_verification_failed">安装包已变更或与本机不兼容。请重新检查更新。</string>
+    <string name="install_storage_failed">无法写入安装包。请检查设备可用空间后重试。</string>
+    <string name="install_failed">系统未能完成安装。请在更新页重试，或选择手动下载。</string>
+    <string name="install_blocked">系统阻止了安装。请检查设备的安装限制后重试。</string>
+    <string name="install_aborted">安装已取消或被系统中止。需要时请从更新页重新安装。</string>
+    <string name="install_check_on_reopen">系统已完成安装操作。下次打开小仓时将核对版本。</string>
+</resources>

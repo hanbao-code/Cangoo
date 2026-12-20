@@ -98,3 +98,5 @@ class CommandId(str, Enum):
     C84 = "C84"
     C85 = "C85"
     C86 = "C86"
+    C91 = "C91"
+    C92 = "C92"

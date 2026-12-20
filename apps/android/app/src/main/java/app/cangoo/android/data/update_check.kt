@@ -22,7 +22,8 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.ZipException
 import javax.net.ssl.HttpsURLConnection
 
-internal data class PublicRelease(val version: String, val tag: String, val publishedAt: String, val notes: String)
+internal data class PublicRelease(val version: String, val tag: String, val publishedAt: String, val notes: String,
+                                  val packageSize: Long = 0)
 internal enum class ReleaseCheckProblem { NETWORK, INCOMPLETE, INVALID_RESPONSE }
 internal class ReleaseCheckException(val problem: ReleaseCheckProblem) : IllegalStateException("公开版本查询失败：$problem")
 
@@ -31,6 +32,24 @@ internal class ReleaseRequest(private val nanoTime: () -> Long = System::nanoTim
     private var expired = false
     private var deadline: Long? = null
     private var connection: HttpURLConnection? = null
+    private var usesMeteredPermission = false
+    private var meteredRevoked = false
+    private var costInterrupted = false
+
+    // 每次留在原网络或被通知网络费用变化时重判。单次授权与持久许可无关。
+    @Synchronized internal fun permitsCost(metered: Boolean, allowMetered: Boolean, once: Boolean): Boolean {
+        usesMeteredPermission = metered && !once
+        return !costInterrupted && (!usesMeteredPermission || (allowMetered && !meteredRevoked))
+    }
+
+    internal fun revokeMetered() {
+        val active = synchronized(this) {
+            meteredRevoked = true
+            if (usesMeteredPermission) costInterrupted = true
+            connection.takeIf { costInterrupted }
+        }
+        active?.disconnect()
+    }
 
     fun cancel() {
         val active = synchronized(this) { cancelled = true; connection }
@@ -39,13 +58,14 @@ internal class ReleaseRequest(private val nanoTime: () -> Long = System::nanoTim
 
     @Synchronized fun checkActive() {
         if (cancelled || Thread.currentThread().isInterrupted) throw CancellationException("版本查询已取消")
+        if (costInterrupted) failDownload(DownloadProblem.METERED)
         if (expired || deadline?.let { nanoTime() - it >= 0 } == true) failRelease(ReleaseCheckProblem.INCOMPLETE)
     }
 
-    @Synchronized internal fun begin() {
+    @Synchronized internal fun begin(timeoutMillis: Long = 20_000L) {
         checkActive()
         check(deadline == null)
-        deadline = nanoTime() + 20_000_000_000L
+        deadline = nanoTime() + timeoutMillis * 1_000_000L
     }
 
     internal fun expire() {
@@ -58,11 +78,18 @@ internal class ReleaseRequest(private val nanoTime: () -> Long = System::nanoTim
         connection = value
     }
 
-    @Synchronized internal fun detach(value: HttpURLConnection) { if (connection === value) connection = null }
+    @Synchronized internal fun detach(value: HttpURLConnection) {
+        if (connection === value) {
+            connection = null
+            usesMeteredPermission = false
+        }
+    }
 
-    @Synchronized internal fun waitMillis(): Int {
+    internal fun disconnect() = synchronized(this) { connection }?.disconnect()
+
+    @Synchronized internal fun waitMillis(maximum: Long = 5000L): Int {
         checkActive()
-        return minOf(5000L, ((requireNotNull(deadline) - nanoTime()) / 1_000_000L).coerceAtLeast(1)).toInt()
+        return minOf(maximum, ((requireNotNull(deadline) - nanoTime()) / 1_000_000L).coerceAtLeast(1)).toInt()
     }
 }
 
@@ -161,7 +188,7 @@ internal class GitHubReleaseTransport(
     }
 }
 
-private const val MAX_RELEASE_BYTES = 4 * 1024 * 1024
+internal const val MAX_RELEASE_BYTES = 4 * 1024 * 1024
 private val PUBLIC_VERSION = Regex("""(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)""")
 private val UNSIGNED_INTEGER = Regex("0|[1-9][0-9]*")
 private val LINK_PART = Regex("""<[^>]*>|;\s*([^=;\s,]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;,\s]+))""")
@@ -187,9 +214,9 @@ internal fun releasePageUrl(release: PublicRelease): String {
     return "https://github.com/hanbao-code/Cangoo/releases/tag/${release.tag}"
 }
 
-private data class ReleaseAsset(val name: String?, val uploaded: Boolean, val positiveSize: Boolean)
+internal data class ReleaseAsset(val name: String?, val uploaded: Boolean, val size: Long, val id: Long?)
 
-private fun readRelease(reader: JsonReader, architecture: String): PublicRelease? {
+internal fun readRelease(reader: JsonReader, architecture: String, selectedAssets: MutableList<ReleaseAsset>? = null): PublicRelease? {
     var tag: String? = null
     var draft: Boolean? = null
     var prerelease: Boolean? = null
@@ -209,19 +236,24 @@ private fun readRelease(reader: JsonReader, architecture: String): PublicRelease
             while (reader.hasNext()) {
                 var assetName: String? = null
                 var uploaded = false
-                var positiveSize = false
+                var size = 0L
+                var id: Long? = null
                 readObject(reader) { field -> when (field) {
                     "name" -> assetName = readNullableText(reader)
                     "state" -> uploaded = readNullableText(reader) == "uploaded"
+                    "id" -> if (selectedAssets == null) reader.skipValue() else {
+                        if (reader.peek() != JsonToken.NUMBER) failRelease(ReleaseCheckProblem.INVALID_RESPONSE)
+                        id = reader.nextString().takeIf { UNSIGNED_INTEGER.matches(it) }?.toLongOrNull()
+                    }
                     "size" -> if (reader.peek() == JsonToken.NULL) reader.nextNull() else {
                         if (reader.peek() != JsonToken.NUMBER) failRelease(ReleaseCheckProblem.INVALID_RESPONSE)
                         val value = reader.nextString()
                         if (!UNSIGNED_INTEGER.matches(value)) failRelease(ReleaseCheckProblem.INVALID_RESPONSE)
-                        positiveSize = value != "0"
+                        size = value.toLongOrNull() ?: failRelease(ReleaseCheckProblem.INVALID_RESPONSE)
                     }
                     else -> reader.skipValue()
                 } }
-                values.add(ReleaseAsset(assetName, uploaded, positiveSize))
+                values.add(ReleaseAsset(assetName, uploaded, size, id))
             }
             reader.endArray()
             assets = values
@@ -235,11 +267,14 @@ private fun readRelease(reader: JsonReader, architecture: String): PublicRelease
     if (publicVersionCompare(version, version) == null) failRelease(ReleaseCheckProblem.INVALID_RESPONSE)
     if (draft == null || prerelease == null || date.isNullOrBlank() || assets == null) failRelease(ReleaseCheckProblem.INCOMPLETE)
     try { Instant.parse(date) } catch (_: DateTimeParseException) { failRelease(ReleaseCheckProblem.INVALID_RESPONSE) }
-    for (expected in listOf("cangoo-$version-android-$architecture.apk", "sha256sums.txt")) {
+    val packageName = "cangoo-$version-android-$architecture.apk"
+    for (expected in listOf(packageName, "sha256sums.txt")) {
         val matches = assets!!.filter { it.name == expected }
-        if (matches.size != 1 || !matches.single().uploaded || !matches.single().positiveSize) failRelease(ReleaseCheckProblem.INCOMPLETE)
+        if (matches.size != 1 || !matches.single().uploaded || matches.single().size <= 0) failRelease(ReleaseCheckProblem.INCOMPLETE)
     }
-    return PublicRelease(version, releaseTag, date!!, notes.substring(0, notes.offsetByCodePoints(0, minOf(4000, notes.codePointCount(0, notes.length)))))
+    selectedAssets?.addAll(assets!!)
+    val summary = notes.substring(0, notes.offsetByCodePoints(0, minOf(4000, notes.codePointCount(0, notes.length))))
+    return PublicRelease(version, releaseTag, date!!, summary, assets!!.single { it.name == packageName }.size)
 }
 
 private fun readObject(reader: JsonReader, field: (String) -> Unit) {

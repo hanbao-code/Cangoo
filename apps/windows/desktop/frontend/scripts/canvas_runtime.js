@@ -10,7 +10,31 @@ function updateLabels(){
     title:'Software updates',automatic:'Check at startup',automaticHint:'Check automatically at startup after the interval. You can check manually anytime.',
     interval:'Check interval',intervalHint:'Elapsed days before the next startup check.',days:'days',check:'Check now',checking:'Checking…',
     idle:'Not checked yet',loading:'Reading update settings…',available:'Update available',latest:'You are up to date',ahead:'Your version is newer than the latest public stable release',none:'No public stable release',failed:'Could not finish checking',
-    current:'Current version',lastAttempt:'Last attempt',lastFound:'Last verified result',published:'Published',details:'Update details',open:'Open release page',
+    current:'Current version',lastAttempt:'Last attempt',lastFound:'Last verified result',published:'Published',details:'Update details',open:'Manual download',
+    autoDownload:'Download new versions automatically',autoDownloadHint:'Use unmetered networks only. You decide when to install.',
+    meteredHint:'Use metered or unmetered networks. You decide when to install.',
+    pausedHint:'Turn on startup checks to resume automatic downloads.',
+    allowMetered:'Allow metered networks',allowMeteredHint:'Updates may use your data allowance.',
+    download:'Download',retry:'Retry download',cancelDownload:'Cancel download',cancel:'Cancel',allowOnce:'Use data this time',
+    install:'Install update…',removePackage:'Delete installer',later:'Later',ready:'Ready to install',updated:'Update installed',
+    inspect:'Checking the saved installer…',remove:'Deleting the installer…',installer:'Installer',
+    prepare:'Checking the installer…',waiting:'Automatic download paused. Check your network or choose Download.',
+    confirmCost:'Your network may be metered. Use data for this download only?',
+    downloading:'Downloading',verify:'Verifying the installer…',recheck:'Rechecking the release and installer…',
+    confirming:'Review the update in the Cangoo window.',cancelled:'Download cancelled',downloaded:'Installer ready',
+    saveWork:'Save your changes and back up important data before installing.',
+    saveFirst:'Finish editing and close the editor before installing.',
+    busy:'Finish the current operation before installing.',
+    packageErrors:{
+      NETWORK:'Could not reach the update server. Check your connection and retry.',TIMEOUT:'The request timed out. Please retry.',
+      UNAVAILABLE:'No compatible installer is available. Check for updates again later.',
+      INVALID:'The installer or its signature could not be verified. Installation is blocked.',
+      STORAGE:'Check the available space and write access, then retry.',BUSY:'Finish other operations and retry.',
+      CANCELLED:'The operation was cancelled.',METERED:'Your network may be metered.',
+      EXPIRED:'The installer has expired. Download it again.',SETTINGS:'Check your update settings and retry.',
+      INSTALL:'The installer could not be opened. Please retry.',
+    },
+    demoInstall:'Preview only. In the app, confirm Exit and install in the system window.',
     snooze:'Remind in 7 days',ignore:'Ignore this version',notice:'A new version is available. Use the update entry to view it.',
     snoozed:'Reminder paused until',ignored:'Automatic reminders are off for this version.',normal:'',intervalInvalid:'Enter a whole number of days from 1 to 2147483647.',
     SETTINGS_UNAVAILABLE:'Update settings could not be read. Retry to check again.',SETTINGS_WRITE_FAILED:'Update settings could not be saved. The previous values remain in effect.',
@@ -22,7 +46,28 @@ function updateLabels(){
     title:'软件更新',automatic:'启动时检查更新',automaticHint:'满设定间隔后，在下次启动时自动检查；也可随时手动检查。',
     interval:'检查间隔',intervalHint:'距离上次尝试满这些天数后再检查。',days:'天',check:'立即检查',checking:'正在检查…',
     idle:'尚未检查',loading:'正在读取更新设置…',available:'发现新版本',latest:'已是最新版本',ahead:'当前版本高于最新公开正式版',none:'暂无公开正式版',failed:'未能完成检查',
-    current:'当前版本',lastAttempt:'上次尝试',lastFound:'上次有效结果',published:'发布时间',details:'更新详情',open:'查看发行页',
+    current:'当前版本',lastAttempt:'上次尝试',lastFound:'上次有效结果',published:'发布时间',details:'更新详情',open:'手动下载',
+    autoDownload:'发现新版时自动下载',autoDownloadHint:'仅在非计费网络下载，安装时间由你决定。',
+    meteredHint:'允许在计费和非计费网络下载，安装时间由你决定。',
+    pausedHint:'开启启动检查后可自动下载。',
+    allowMetered:'允许使用计费网络',allowMeteredHint:'下载更新可能产生流量费用。',
+    download:'下载',retry:'重新下载',cancelDownload:'取消下载',cancel:'取消',allowOnce:'仅本次使用流量',
+    install:'安装更新…',removePackage:'删除安装包',later:'稍后',ready:'已准备好安装',updated:'已更新',
+    inspect:'正在检查已下载的安装包…',remove:'正在删除安装包…',installer:'安装包',
+    prepare:'正在核对安装包…',waiting:'已暂停自动下载。请检查网络，或点击“下载”选择是否继续。',
+    confirmCost:'当前网络可能计费，是否仅本次使用流量下载？',
+    downloading:'正在下载',verify:'正在校验安装包…',recheck:'正在复核版本和安装包…',
+    confirming:'请在小仓的确认窗口核对本次更新。',cancelled:'已取消下载',downloaded:'安装包已就绪',
+    saveWork:'安装前请保存修改并备份重要资料。',saveFirst:'请先处理未保存的修改并关闭编辑窗口。',busy:'请先完成当前操作，再安装更新。',
+    packageErrors:{
+      NETWORK:'无法连接更新服务器，请检查网络后重试。',TIMEOUT:'请求超时，请重试。',
+      UNAVAILABLE:'暂时没有适用的安装包，请稍后重新检查。',
+      INVALID:'安装包或签名未通过校验，已阻止安装。',
+      STORAGE:'请检查剩余空间和写入权限后重试。',BUSY:'请先完成其他操作，再重试。',
+      CANCELLED:'操作已取消。',METERED:'当前网络可能计费。',EXPIRED:'安装包已过期，请重新下载。',
+      SETTINGS:'请检查更新设置后重试。',INSTALL:'无法打开安装程序，请重试。',
+    },
+    demoInstall:'演示中不安装。正式应用会打开确认窗口，由你点击“退出并安装”。',
     snooze:'7 天后提醒',ignore:'此版本不再提醒',notice:'发现新版本，可从版本入口查看。',
     snoozed:'已暂停提醒至',ignored:'此版本不再自动提醒。',normal:'',intervalInvalid:'请输入 1 至 2147483647 之间的整数天数。',
     SETTINGS_UNAVAILABLE:'无法读取更新设置，请重试。',SETTINGS_WRITE_FAILED:'无法保存更新设置，原设置继续生效。',
@@ -51,31 +96,170 @@ function updateIntervalValue(value){
 }
 
 function updatePanelMarkup(policy){
-  const preferences=policy ? `<div class="setting-row" data-no-auth="true"><div class="setting-info"><div class="setting-name" data-update-label="automatic"></div><div class="setting-desc" data-update-label="automaticHint"></div></div><div class="setting-control"><button type="button" class="toggle" role="switch" aria-checked="false" data-update-action="toggle"></button></div></div><div class="setting-row" data-update-interval-row data-no-auth="true"><div class="setting-info"><label class="setting-name" for="update-interval-days" data-update-label="interval"></label><div class="setting-desc" data-update-label="intervalHint"></div></div><div class="setting-control"><div class="slider-input-row"><input id="update-interval-days" class="num-input update-days" data-update-days type="number" inputmode="numeric" min="1" max="2147483647" step="1" aria-describedby="update-settings-feedback"><span class="unit" data-update-label="days"></span></div></div></div>` : '';
-  return `${preferences}<div class="setting-row update-summary" data-no-auth="true"><div class="setting-info"><div class="setting-name" data-update-status role="status" aria-live="polite"></div><div class="setting-desc" data-update-current></div></div><div class="update-actions"><button type="button" class="btn btn-sm" data-update-action="check"></button></div><div class="update-result"><div class="update-meta" data-update-meta></div><div class="update-feedback" ${policy?'id="update-settings-feedback"':''} data-update-feedback role="status" aria-live="polite"></div><details class="update-release" hidden><summary data-update-label="details"></summary><div class="update-meta" data-update-published></div><pre data-update-notes tabindex="0"></pre><div class="update-actions" data-update-reminders><button type="button" class="btn btn-primary btn-sm" data-update-action="open" data-update-label="open"></button><button type="button" class="btn btn-ghost btn-sm" data-update-action="snooze" data-update-label="snooze"></button><button type="button" class="btn btn-ghost btn-sm" data-update-action="ignore" data-update-label="ignore"></button></div></details></div></div>`;
+  const switchRow=(action,label,attribute='')=>`
+    <div class="setting-row" data-no-auth="true" ${attribute}>
+      <div class="setting-info">
+        <div class="setting-name" data-update-label="${label}"></div>
+        <div class="setting-desc" data-update-label="${label}Hint"></div>
+      </div>
+      <div class="setting-control">
+        <button type="button" class="toggle" role="switch" aria-checked="false" data-update-action="${action}"></button>
+      </div>
+    </div>`;
+  const preferences=policy ? `
+    ${switchRow('toggle','automatic')}
+    <div class="setting-row" data-update-interval-row data-no-auth="true">
+      <div class="setting-info">
+        <label class="setting-name" for="update-interval-days" data-update-label="interval"></label>
+        <div class="setting-desc" data-update-label="intervalHint"></div>
+      </div>
+      <div class="setting-control">
+        <div class="slider-input-row">
+          <input id="update-interval-days" class="num-input update-days" data-update-days type="number" inputmode="numeric" min="1" max="2147483647" step="1" aria-describedby="update-settings-feedback">
+          <span class="unit" data-update-label="days"></span>
+        </div>
+      </div>
+    </div>
+    ${switchRow('auto-download','autoDownload','data-download-preference hidden')}
+    ${switchRow('allow-metered','allowMetered','data-download-preference hidden')}` : '';
+  return `${preferences}
+    <div class="setting-row update-summary" data-no-auth="true">
+      <div class="setting-info">
+        <div class="setting-name" data-update-status role="status" aria-live="polite"></div>
+        <div class="setting-desc" data-update-current></div>
+      </div>
+      <div class="update-actions"><button type="button" class="btn btn-sm" data-update-action="check"></button></div>
+      <div class="update-result">
+        <div class="update-meta" data-update-meta></div>
+        <div class="update-feedback" ${policy?'id="update-settings-feedback"':''} data-update-feedback role="status" aria-live="polite"></div>
+        <div class="update-package" data-update-package hidden>
+          <div class="update-package-info">
+            <span data-package-phase role="status" aria-live="polite"></span>
+            <span data-package-size></span>
+          </div>
+          <progress data-package-progress hidden></progress>
+          <div class="update-feedback" data-package-feedback role="status" aria-live="polite"></div>
+          <div class="update-actions" data-package-actions>
+            <button type="button" class="btn btn-primary btn-sm" data-update-action="download" hidden></button>
+            <button type="button" class="btn btn-primary btn-sm" data-update-action="allow-once" data-update-label="allowOnce" hidden></button>
+            <button type="button" class="btn btn-sm" data-update-action="cancel-download" hidden></button>
+            <button type="button" class="btn btn-primary btn-sm" data-update-action="install" data-update-label="install" hidden></button>
+            <button type="button" class="btn btn-sm" data-update-action="later" data-update-label="later" hidden></button>
+            <button type="button" class="btn btn-ghost btn-sm" data-update-action="remove-package" data-update-label="removePackage" hidden></button>
+          </div>
+        </div>
+        <details class="update-release" hidden>
+          <summary data-update-label="details"></summary>
+          <div class="update-meta" data-update-published></div>
+          <pre data-update-notes tabindex="0"></pre>
+          <div class="update-actions" data-update-reminders>
+            <button type="button" class="btn btn-sm" data-update-action="open" data-update-label="open"></button>
+            <button type="button" class="btn btn-ghost btn-sm" data-update-action="snooze" data-update-label="snooze"></button>
+            <button type="button" class="btn btn-ghost btn-sm" data-update-action="ignore" data-update-label="ignore"></button>
+          </div>
+        </details>
+      </div>
+    </div>`;
+}
+
+function updateSize(bytes){
+  if(bytes<1024) return bytes+' B';
+  if(bytes<1048576) return (bytes/1024).toFixed(1)+' KiB';
+  return (bytes/1048576).toFixed(1)+' MiB';
+}
+
+function renderUpdatePackage(panel,update,copy,setText){
+  const section=panel.querySelector('[data-update-package]');
+  const status=update?.packageStatus;
+  const visible=Boolean(update?.canDownload&&update.available);
+  section.hidden=!visible;
+  if(!visible) return;
+  const size=update.packageTotal,received=update.packageReceived;
+  const loading=status==='DOWNLOADING';
+  const message={
+    INSPECTING:copy.inspect,REMOVING:copy.remove,
+    PREPARING:copy.prepare,WAITING_NETWORK:copy.waiting,CONFIRM_METERED:copy.confirmCost,
+    DOWNLOADING:copy.downloading,VERIFYING:copy.verify,READY:copy.saveWork,RECHECKING:copy.recheck,
+    CONFIRMING:copy.confirming,CANCELLED:copy.cancelled,
+  }[status]||'';
+  setText(section.querySelector('[data-package-phase]'),message);
+  setText(section.querySelector('[data-package-size]'),size>0
+    ? (loading?`${updateSize(received)} / ${updateSize(size)}`:`${copy.installer} · ${updateSize(size)}`):'');
+  const progress=section.querySelector('progress');
+  progress.hidden=!loading||!size;
+  if(!progress.hidden){
+    progress.setAttribute('aria-label',copy.downloading);
+    progress.title=received+' / '+size+' B';
+    progress.setAttribute('aria-valuetext',progress.title);
+    progress.max=size;
+    progress.value=received;
+  }
+  const feedback=section.querySelector('[data-package-feedback]');
+  setText(feedback,['READY','FAILED'].includes(status)?copy.packageErrors[update.packageError]||'':'');
+  const buttons=section.querySelector('[data-package-actions]');
+  if(status!=='READY'||section.dataset.releaseTag!==update.releaseTag) buttons.hidden=false;
+  section.dataset.releaseTag=update.releaseTag;
+  const show=(action,allowed,text)=>{
+    const button=buttons.querySelector(`[data-update-action="${action}"]`);
+    button.hidden=!allowed;
+    if(text) setText(button,text);
+  };
+  show('download',['IDLE','WAITING_NETWORK','FAILED','CANCELLED'].includes(status),status==='FAILED'?copy.retry:copy.download);
+  show('allow-once',status==='CONFIRM_METERED');
+  show('cancel-download',['PREPARING','DOWNLOADING','VERIFYING','CONFIRM_METERED'].includes(status),
+    status==='CONFIRM_METERED'?copy.cancel:copy.cancelDownload);
+  show('install',status==='READY');
+  show('remove-package',status==='READY');
+  show('later',status==='READY');
+}
+
+function deferUpdate(button){
+  const panel=button.closest('[data-update-panel]');
+  const release=panel.querySelector('.update-release');
+  release.open=false;
+  panel.querySelector('[data-package-actions]').hidden=true;
+  release.querySelector('summary').focus({preventScroll:true});
 }
 
 function renderUpdateSurfaces(update,options={}){
   const copy=updateLabels(),pending=options.pending||new Set();
   const ready=Boolean(options.ready),available=Boolean(update?.available);
   const checking=pending.has('check');
+  const phase=update?.packageStatus;
+  const active=['INSPECTING','PREPARING','CONFIRM_METERED','DOWNLOADING','VERIFYING','RECHECKING','CONFIRMING','REMOVING'].includes(phase);
+  const prepared=available&&phase==='READY';
+  const previousFocus=document.activeElement;
+  const focusedPanel=previousFocus?.closest?.('[data-update-panel]');
+  let preferencesChanged=false;
   const setText=(node,text)=>{if(node&&node.textContent!==text) node.textContent=text;};
   document.querySelectorAll('[data-update-panel]').forEach(panel=>{
-    if(!panel.firstElementChild) panel.innerHTML=updatePanelMarkup(panel.dataset.updatePanel==='settings');
+    if(!panel.firstElementChild){
+      panel.innerHTML=updatePanelMarkup(panel.dataset.updatePanel==='settings');
+      const release=panel.querySelector('.update-release');
+      release.addEventListener('toggle',()=>{
+        if(release.open) panel.querySelector('[data-package-actions]').hidden=false;
+      });
+    }
     const latest=updateVersionIsAhead(update?.currentVersion,update?.releaseVersion)?copy.ahead:copy.latest;
     const status=update?.status==='FAILED' ? copy.failed : !update?.settingsReady ? copy.loading : ({IDLE:copy.idle,CHECKING:copy.checking,UPDATE_AVAILABLE:copy.available,UP_TO_DATE:latest,NO_RELEASE:copy.none}[update.status]);
-    setText(panel.querySelector('[data-update-status]'),status||copy.failed);
-    setText(panel.querySelector('[data-update-current]'),`${copy.current} ${update?.currentVersion||window.PDM_HELP_CONTENT?.version||''}${available?' · '+copy.available+' '+update.releaseVersion:''}`);
+    const headline=phase==='UPDATED'&&!available&&update?.status!=='FAILED' ? copy.updated
+      : prepared&&update?.status==='UPDATE_AVAILABLE'?copy.ready:status;
+    setText(panel.querySelector('[data-update-status]'),headline||copy.failed);
+    setText(panel.querySelector('[data-update-current]'),`${copy.current} ${update?.currentVersion||window.PDM_HELP_CONTENT?.version||''}${available?' → '+update.releaseVersion:''}`);
     const meta=[];
-    if(update?.lastAttemptMs) meta.push(`${copy.lastAttempt}：${updateDate(update.lastAttemptMs)}`);
+    const delimiter=state.lang==='en'?': ':'：';
+    if(update?.lastAttemptMs&&(!available||update.status!=='UPDATE_AVAILABLE')){
+      meta.push(copy.lastAttempt+delimiter+updateDate(update.lastAttemptMs));
+    }
     if(available){
-      meta.push(`${copy.lastFound}：${updateDate(update.resultAtMs)}`);
+      meta.push(copy.lastFound+delimiter+updateDate(update.resultAtMs));
       if(update.reminder==='SNOOZED') meta.push(`${copy.snoozed} ${updateDate(update.remindAfterMs)}`);
       if(update.reminder==='IGNORED') meta.push(copy.ignored);
     }
     setText(panel.querySelector('[data-update-meta]'),meta.join('\n'));
     const failure=options.error||(update?.error!=='NONE'?update?.error:'');
-    setText(panel.querySelector('[data-update-feedback]'),copy[failure]||'');
+    const storageFailure=update?.packageError==='SETTINGS'&&(!update.canDownload||!available||!['FAILED','READY'].includes(phase));
+    setText(panel.querySelector('[data-update-feedback]'),copy[failure]||(storageFailure?copy.packageErrors.SETTINGS:''));
     const interval=panel.querySelector('[data-update-days]');
     if(interval){
       const days=String(update?.intervalDays||1);
@@ -85,41 +269,112 @@ function renderUpdateSurfaces(update,options={}){
       interval.disabled=!ready||!update?.settingsReady||!update?.enabled;
       interval.setAttribute('aria-busy',String(pending.has('policy')));
       interval.closest('[data-update-interval-row]').classList.toggle('is-disabled',interval.disabled);
+      const setSwitch=(action,label,checked,disabled,hidden)=>{
+        const control=panel.querySelector(`[data-update-action="${action}"]`);
+        const row=control.closest('.setting-row');
+        if(row.hasAttribute('data-download-preference')&&row.dataset.unavailable!==String(hidden)){
+          row.dataset.unavailable=String(hidden);
+          row.hidden=hidden;
+          preferencesChanged=true;
+        }
+        row.classList.toggle('is-disabled',disabled);
+        control.classList.toggle('on',Boolean(checked));
+        control.setAttribute('aria-checked',String(Boolean(checked)));
+        control.setAttribute('aria-label',copy[label]);
+        if(action==='auto-download') row.querySelector('.setting-desc').dataset.updateLabel=
+          disabled?'pausedHint':update?.allowMetered?'meteredHint':'autoDownloadHint';
+      };
+      setSwitch('toggle','automatic',update?.enabled,false,false);
+      setSwitch('auto-download','autoDownload',update?.autoDownload,!update?.enabled,!update?.canDownload);
+      setSwitch('allow-metered','allowMetered',update?.allowMetered,!update?.enabled||!update?.autoDownload,!update?.canDownload);
     }
-    const toggle=panel.querySelector('[data-update-action="toggle"]');
-    if(toggle){toggle.classList.toggle('on',Boolean(update?.enabled));toggle.setAttribute('aria-checked',String(Boolean(update?.enabled)));toggle.setAttribute('aria-label',copy.automatic);}
+    renderUpdatePackage(panel,update,copy,setText);
+    const manual=panel.querySelector('[data-update-action="open"]');
+    const group=panel.querySelector(update?.canDownload?'[data-package-actions]':'[data-update-reminders]');
+    if(manual.parentElement!==group) group.append(manual);
     const release=panel.querySelector('.update-release');
     const releaseTag=available?update.releaseTag:'';
     if(release.dataset.updateTag!==releaseTag){release.open=false;release.dataset.updateTag=releaseTag;}
     release.hidden=!available;
-    setText(panel.querySelector('[data-update-published]'),available&&update.publishedAt?`${copy.published}：${updateDate(update.publishedAt)}`:'');
+    setText(panel.querySelector('[data-update-published]'),available&&update.publishedAt?copy.published+delimiter+updateDate(update.publishedAt):'');
     const notes=panel.querySelector('[data-update-notes]');
     notes.hidden=!available||!update.releaseNotes;
     setText(notes,available?update.releaseNotes:'');
   });
   document.querySelectorAll('[data-update-label]').forEach(node=>setText(node,copy[node.dataset.updateLabel]||''));
+  if(preferencesChanged&&state.currentNav==='settings'&&state.settingsSearch) filterSettings();
   document.querySelectorAll('[data-update-action]').forEach(button=>{
     const action=button.dataset.updateAction;
     let enabled=ready;
-    if(action==='check'){enabled=enabled&&!checking&&!pending.has('state');setText(button,checking?copy.checking:copy.check);}
+    if(action==='check'){enabled=enabled&&!checking&&!active&&!pending.has('state');setText(button,checking?copy.checking:copy.check);}
     if(action==='toggle'){
       enabled=enabled&&Boolean(update?.settingsReady);
       button.setAttribute('aria-busy',String(pending.has('policy')));
     }
+    if(['auto-download','allow-metered'].includes(action)){
+      enabled=enabled&&Boolean(update?.canDownload&&update.settingsReady&&update.enabled)&&
+        (action==='auto-download'||update.autoDownload);
+      button.setAttribute('aria-busy',String(pending.has('downloadPolicy')));
+    }
+    if(action!=='open'&&button.closest('[data-package-actions]')){
+      enabled=enabled&&available&&update.canDownload&&!button.hidden&&!pending.has('package');
+      if(['download','allow-once','install'].includes(action)){
+        enabled=enabled&&update.settingsReady&&!pending.has('downloadPolicy')&&!pending.has('policy')&&
+          update.status!=='CHECKING'&&(action==='install'||update.status==='UPDATE_AVAILABLE');
+      }
+    }
     if(['open','snooze','ignore','dismiss','details'].includes(action)) enabled=enabled&&available;
-    if(action==='open'){button.hidden=!available;enabled=enabled&&!pending.has('open');}
+    if(action==='open'){button.hidden=!available||Boolean(update?.canDownload&&active);enabled=enabled&&!pending.has('open');}
     if(['snooze','ignore','dismiss'].includes(action)) enabled=enabled&&!pending.has('reminder')&&Boolean(update?.settingsReady);
     if(action==='snooze'&&update?.reminder==='SNOOZED') enabled=false;
     if(action==='ignore'&&update?.reminder==='IGNORED') enabled=false;
     button.disabled=!enabled;
     button.setAttribute('aria-disabled',String(!enabled));
     button.dataset.pdmM4Disabled=String(!enabled);
-    if(button.classList.contains('update-entry')){button.hidden=!available;setText(button,`${copy.available} ${update?.releaseVersion||''}`);button.title=button.textContent;}
+    if(button.classList.contains('update-entry')){button.hidden=!available;setText(button,`${prepared?copy.downloaded:copy.available} ${update?.releaseVersion||''}`);button.title=button.textContent;}
   });
+  if(focusedPanel&&previousFocus?.closest('[data-package-actions]')&&
+     (previousFocus.hidden||previousFocus.disabled)&&document.hasFocus()&&focusedPanel.getClientRects().length){
+    const fallback=focusedPanel.querySelector('.update-release:not([hidden]) summary,[data-update-action="check"]:enabled');
+    fallback?.focus({preventScroll:true});
+  }
 }
 
-const demoUpdateState={revision:0,currentVersion:'',settingsReady:true,enabled:true,intervalDays:1,lastAttemptMs:0,status:'IDLE',available:false,releaseVersion:'',releaseTag:'',publishedAt:'',releaseNotes:'',resultAtMs:0,error:'NONE',reminder:'NORMAL',remindAfterMs:0,autoNotice:false};
+const demoUpdateState={
+  revision:0,currentVersion:'',settingsReady:true,enabled:true,intervalDays:1,lastAttemptMs:0,
+  status:'IDLE',available:false,releaseVersion:'',releaseTag:'',publishedAt:'',releaseNotes:'',
+  resultAtMs:0,error:'NONE',reminder:'NORMAL',remindAfterMs:0,autoNotice:false,
+  canDownload:true,autoDownload:false,allowMetered:false,packageStatus:'IDLE',
+  packageError:'NONE',packageTotal:0,packageReceived:0,
+};
+let demoDownloadTimer=0,demoAutomaticDownload=false;
 let demoUpdateError='';
+
+// 原型只推进公开示例的字节计数，不创建文件，也没有网络和安装能力。
+function stopDemoDownload(){
+  clearInterval(demoDownloadTimer);
+  demoDownloadTimer=0;
+  demoAutomaticDownload=false;
+  Object.assign(demoUpdateState,{packageStatus:'CANCELLED',packageReceived:0});
+}
+function startDemoDownload(automatic){
+  if(PDM_IS_M4_ISOLATED||demoDownloadTimer) return;
+  demoAutomaticDownload=automatic;
+  Object.assign(demoUpdateState,{packageStatus:'DOWNLOADING',packageReceived:0});
+  demoDownloadTimer=setInterval(()=>{
+    if(demoUpdateState.packageStatus==='VERIFYING'){
+      clearInterval(demoDownloadTimer);
+      demoDownloadTimer=0;
+      demoAutomaticDownload=false;
+      demoUpdateState.packageStatus='READY';
+    }else if(demoUpdateState.packageReceived===demoUpdateState.packageTotal){
+      demoUpdateState.packageStatus='VERIFYING';
+    }else{
+      demoUpdateState.packageReceived=Math.min(demoUpdateState.packageReceived+5242880,demoUpdateState.packageTotal);
+    }
+    window.renderUpdates();
+  },200);
+}
 window.renderUpdates=()=>{
   if(PDM_IS_M4_ISOLATED) return;
   demoUpdateState.currentVersion=window.PDM_HELP_CONTENT?.version||'';
@@ -165,10 +420,27 @@ document.addEventListener('click',event=>{
       if(input){delete input.dataset.updateDirty;input.value=String(demoUpdateState.intervalDays);}
     }
   }
-  if(action==='check') Object.assign(demoUpdateState,{status:'UPDATE_AVAILABLE',lastAttemptMs:Date.now(),available:true,releaseVersion:'1.2.0',releaseTag:'windows-v1.2.0',publishedAt:'2026-10-19T00:00:00Z',releaseNotes:state.lang==='en'?'Public demo release notes.\nImproved comparison and import workflow.':'公开演示版本说明。\n改善差异比较与导入操作体验。',resultAtMs:Date.now(),error:'NONE'});
+  if(action==='auto-download') demoUpdateState.autoDownload=!demoUpdateState.autoDownload;
+  if(action==='allow-metered') demoUpdateState.allowMetered=!demoUpdateState.allowMetered;
+  if(action==='check'){
+    Object.assign(demoUpdateState,{status:'UPDATE_AVAILABLE',lastAttemptMs:Date.now(),available:true,
+      releaseVersion:'1.2.0',releaseTag:'windows-v1.2.0',publishedAt:'2026-10-19T00:00:00Z',
+      releaseNotes:state.lang==='en'?'Public demo release notes.\nImproved comparison and import workflow.':'公开演示版本说明。\n改善差异比较与导入操作体验。',
+      resultAtMs:Date.now(),error:'NONE',packageTotal:131072000});
+    if(demoUpdateState.enabled&&demoUpdateState.autoDownload&&demoUpdateState.reminder==='NORMAL'&&
+       demoUpdateState.packageStatus==='IDLE') startDemoDownload(true);
+  }
   if(action==='snooze') Object.assign(demoUpdateState,{reminder:'SNOOZED',remindAfterMs:Date.now()+7*86400000,autoNotice:false});
   if(action==='ignore') Object.assign(demoUpdateState,{reminder:'IGNORED',remindAfterMs:0,autoNotice:false});
   if(action==='dismiss') demoUpdateState.autoNotice=false;
+  if(demoAutomaticDownload&&(!demoUpdateState.enabled||!demoUpdateState.autoDownload||demoUpdateState.reminder!=='NORMAL')){
+    stopDemoDownload();
+    demoUpdateState.packageStatus='IDLE';
+  }
+  if(action==='download'||action==='allow-once') startDemoDownload(false);
+  if(action==='cancel-download'||action==='remove-package') stopDemoDownload();
+  if(action==='later') deferUpdate(button);
+  if(action==='install') showToast(updateLabels().demoInstall,'info');
   if(action==='open') showToast(updateLabels().demoOpen,'info');
   window.renderUpdates();
 });
@@ -2731,6 +3003,7 @@ function filterSettings(){
     const groupName=group.querySelector('.settings-group-title').textContent;
     let visible=0;
     group.querySelectorAll('.setting-row').forEach(row=>{
+      if(row.dataset.unavailable==='true'){row.hidden=true;return;}
       const fields=[groupName,...Array.from(row.querySelectorAll('.setting-name,.setting-desc'),el=>el.textContent)];
       row.hidden=Boolean(query && !fields.some(field=>settingsFieldMatches(field,query)));
       if(!row.hidden) visible++;

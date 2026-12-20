@@ -59,6 +59,7 @@ def main() -> int:
     parser.add_argument("--compiler", type=Path, help="已配置x64环境的MSVC cl.exe")
     parser.add_argument("--accept-wix-eula", action="store_true", help="已核对WiX官方二进制维护协议")
     parser.add_argument("--iscc", type=Path, help="Inno构建使用的固定ISCC.exe；与WiX参数互斥")
+    parser.add_argument("--private-candidate", action="store_true", help="Inno 私有候选不接收正式更新")
     args = parser.parse_args()
     if Path(sys.prefix).resolve() != (WORKSPACE / ".venv").resolve():
         parser.error("请使用项目 .venv/Scripts/python.exe 执行")
@@ -95,6 +96,7 @@ def main() -> int:
            "PYINSTALLER_CONFIG_DIR": str(run.path / "cache"),
            "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("CANGOO_ACCEPTANCE_RUNTIME_HOOK", None)
+    env.pop("CANGOO_INNO_IDENTITY_HOOK", None)
 
     def execute(arguments: list[str], log_name: str) -> None:
         print(log_name, flush=True)
@@ -105,7 +107,8 @@ def main() -> int:
     try:
         if args.iscc:
             execute(["tools/build_windows_inno.py", "--output", str(run.path / "inno"),
-                     "--iscc", str(args.iscc.resolve()), "--compiler", str(compiler)], "inno.log")
+                     "--iscc", str(args.iscc.resolve()), "--compiler", str(compiler),
+                     *(["--private-candidate"] if args.private_candidate else [])], "inno.log")
             payload = run.path / "inno/dist/Cangoo"
             installer = run.path / "inno" / ("installer_" + version.replace(".", "_"))
             record = run.path / "inno/installer_build_record.json"

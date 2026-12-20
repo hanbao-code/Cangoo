@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 
 from .update_feed import UpdateFeedClient, parse_version, release_url
+from .update_packages import UpdatePackages
 from .update_state import MAX_INTERVAL_DAYS, UpdateStateError
 
 
@@ -16,7 +17,7 @@ class UpdateController(QObject):
     _stored = Signal(object, object, object)
 
     def __init__(self, store, submit_storage, current_version: str, parent=None,
-                 *, client_factory=None, clock=None, open_url=None):
+                 *, client_factory=None, clock=None, open_url=None, package_services=None):
         super().__init__(parent)
         if parse_version(current_version) is None:
             raise ValueError("invalid installed version")
@@ -38,6 +39,8 @@ class UpdateController(QObject):
         self._run = 0
         self._attempt_id = ""
         self._client = None
+        self._installer_size = 0
+        self.packages = UpdatePackages(self, package_services)
         self._waiters = []
         self._stored.connect(self._storage_finished, Qt.ConnectionType.QueuedConnection)
         self._storage(self._store.load, self._loaded)
@@ -74,6 +77,7 @@ class UpdateController(QObject):
         self._error = error.kind if isinstance(error, UpdateStateError) else "SETTINGS_WRITE_FAILED"
         if self._error == "SETTINGS_UNAVAILABLE":
             self._settings_ready = False
+            self.packages.settings_unavailable()
         self._status = "FAILED"
         self._auto_notice = False
 
@@ -84,6 +88,7 @@ class UpdateController(QObject):
             self._state = value
             if not self._running:
                 self._status, self._error = self._settled_status()
+            self.packages.initialize()
         self._publish()
 
     def _saved_status(self):
@@ -110,6 +115,7 @@ class UpdateController(QObject):
             elif saved_reminder is not None and saved_reminder > self._clock():
                 reminder, until = "SNOOZED", saved_reminder
         return {
+            **self.packages.snapshot(),
             "revision": self._revision, "currentVersion": self._version,
             "settingsReady": self._settings_ready and state is not None, "enabled": bool(state and state["enabled"]),
             "intervalDays": state["intervalDays"] if state else 1,
@@ -140,6 +146,13 @@ class UpdateController(QObject):
             return
         if command == "C82":
             complete(self.snapshot(), "OK")
+        elif command == "C91":
+            self.packages.set_policy(*arguments, complete)
+        elif command == "C92":
+            if self.packages.action(*arguments):
+                complete(self.snapshot(), "OK")
+            else:
+                complete(None, "INVALID_ARGUMENT")
         elif command == "C83":
             self._check(True, complete)
         elif command == "C84":
@@ -176,6 +189,8 @@ class UpdateController(QObject):
             complete(None, "INVALID_ARGUMENT")
 
     def _check(self, manual, complete):
+        if manual:
+            self.packages.manual_check_started()
         if complete is not None:
             self._waiters.append(complete)
         if self._running:
@@ -219,6 +234,7 @@ class UpdateController(QObject):
         if self._closed or run != self._run or not self._running:
             return
         client, self._client = self._client, None
+        self._installer_size = getattr(client, "installer_size", 0)
         if client is not None:
             client.deleteLater()
         attempt = self._attempt_id
@@ -239,11 +255,13 @@ class UpdateController(QObject):
             if value["attemptId"] != attempt:
                 self._query_error = "CANCELLED"
                 self._status, self._error, self._auto_notice = "FAILED", "CANCELLED", False
+                self.packages.select(value)
             else:
                 self._query_error = "NONE"
                 self._status, self._error = self._saved_status(), "NONE"
                 self._auto_notice = bool(not self._manual and value["enabled"]
                                          and self._status == "UPDATE_AVAILABLE" and self.snapshot()["reminder"] == "NORMAL")
+                self.packages.select(value, fresh=True, size=self._installer_size)
         self._finish()
 
     def _query_failed(self, run, value, failure, error):
@@ -255,6 +273,7 @@ class UpdateController(QObject):
         else:
             self._state = value
             self._status, self._error, self._auto_notice = "FAILED", error, False
+            self.packages.select(value)
         self._finish()
 
     def _finish(self):
@@ -269,6 +288,7 @@ class UpdateController(QObject):
             self._storage_error(error)
         else:
             self._state = value
+            self.packages.policy_changed(value)
             if not value["enabled"]:
                 self._auto_notice = False
                 if self._running and not self._manual:
@@ -290,17 +310,22 @@ class UpdateController(QObject):
             self._storage_error(error)
         else:
             self._state, self._auto_notice = value, False
+            self.packages.policy_changed(value)
         self._publish()
         complete(self.snapshot(), "OK")
 
     def close(self):
         self._closed = True
+        self.packages.close()
         self._run += 1
         self._waiters.clear()
         client, self._client = self._client, None
         if client is not None:
             client.cancel()
             client.deleteLater()
+
+    def take_install(self):
+        return self.packages.take_install()
 
 
 __all__ = ["UpdateController"]

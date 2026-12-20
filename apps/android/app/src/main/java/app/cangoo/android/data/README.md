@@ -29,6 +29,9 @@
 | [totp.kt](totp.kt) | 动态口令密钥归一化、口令和剩余时间 |
 | [similar_name.kt](similar_name.kt) | 近名比较所需的统一空白和名称键 |
 | [update_check.kt](update_check.kt) | 公开发行信息的查询、筛选和版本比较，不读取密码库 |
+| [update_download.kt](update_download.kt)、[update_transport.kt](update_transport.kt)、[update_network.kt](update_network.kt) | 选取固定发行附件，限制请求、跳转、流量和大小，报告下载进度 |
+| [update_key.kt](update_key.kt)、[update_manifest.kt](update_manifest.kt)、[update_apk.kt](update_apk.kt) | 用内置公钥验清单，再核包名、版本码、ABI 和应用签名证书 |
+| [update_cache.kt](update_cache.kt) | 私有暂存、互斥、文件身份和签名记录，安装前重读及过期清理 |
 
 ## 关系和记录写入
 
@@ -67,10 +70,6 @@ flowchart LR
 系统选择器返回 URI 只代表选择完成，不代表解锁或导入完成；取消、切库和撤权会结束对应上下文。
 
 改密、生物绑定和删库通过各自的文件组／回执机制处理。发布成功与旧材料清理成功分别报告，
-不能把清理残留改写成业务回滚。详细格式和安全机制分别见
-[数据格式](../../../../../../../../../../docs/architecture/data_formats.md)、
-[安全与生命周期](../../../../../../../../../../docs/platforms/android/安全与生命周期.md)。
+不能把清理残留改写成业务回滚。
 
-纯逻辑检查位于 [src/test](../../../../../../test)，真实数据库与文件提供方检查位于
-[src/androidTest](../../../../../../androidTest)。命令与隔离范围见
-[Android 工程说明](../../../../../../../../README.md)。
+[安卓使用手册](../../../../../../../../../../docs/android/user_guide_zh.md) · [从源码构建](../../../../../../../../../../docs/building.md)

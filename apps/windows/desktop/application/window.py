@@ -1759,11 +1759,18 @@ class ProductWindow(HostWindow):
 
     def _on_session_locked(self) -> None:
         HostWindow._on_session_locked(self)
+        ProductWindow._abort_update_prompt(self)
         self._revoke_direct_transfer()
+
+    def _abort_update_prompt(self) -> None:
+        updates = getattr(getattr(self, "_m4_runtime", None), "updates", None)
+        if updates is not None:
+            updates.packages.abort_install()
 
     def _on_session_lock_availability_changed(self, available: bool) -> None:
         HostWindow._on_session_lock_availability_changed(self, available)
         if not available:
+            ProductWindow._abort_update_prompt(self)
             self._revoke_direct_transfer()
 
     def ensure_m4_power_protection(self) -> bool:
@@ -1898,6 +1905,7 @@ class ProductWindow(HostWindow):
         """先记录窗口状态，再同步完成或确认既有锁定。"""
 
         self._m4_power_suspended = True
+        ProductWindow._abort_update_prompt(self)
         ProductWindow._sync_transient_toast_presentation(self)
         ProductWindow._suspend_technical_probes(self)
         self._pause_processing_presentation()
