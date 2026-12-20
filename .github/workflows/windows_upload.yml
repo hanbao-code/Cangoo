@@ -1,0 +1,192 @@
+name: Windows 草稿附件
+run-name: Windows · ${{ inputs.request_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: 本机本轮编号
+        type: string
+        required: true
+      ticket:
+        description: 核准清单摘要
+        type: string
+        required: true
+      manifest:
+        description: 已审核的文件大小、摘要及目标
+        type: string
+        required: true
+      rehearsal:
+        description: 仅核验两个附件，不上传
+        type: boolean
+        default: true
+
+permissions: {}
+concurrency:
+  group: cangoo-windows-upload
+  cancel-in-progress: false
+
+jobs:
+  rehearsal:
+    if: >-
+      inputs.rehearsal && github.repository_id == '1431960978' && github.actor == 'hanbao-code' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps: &verify_and_upload
+      - name: 核对文件，按本轮许可处理草稿
+        shell: bash
+        env:
+          ARCHIVE_URL: ${{ secrets[format('CANGOO_ZIP_{0}', inputs.ticket)] }}
+          GH_TOKEN: ${{ !inputs.rehearsal && github.token || '' }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import shutil
+          import stat
+          import tempfile
+          import urllib.parse
+          import urllib.request
+          import zipfile
+          from pathlib import Path
+
+          API = "https://api.github.com/repos/hanbao-code/Cangoo"
+          UPLOAD = "https://uploads.github.com/repos/hanbao-code/Cangoo"
+          LIMIT = 450 * 1024 * 1024
+
+          def require(ok):
+              if not ok:
+                  raise ValueError()
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          client = urllib.request.build_opener(NoRedirect)
+
+          def sha(raw):
+              return hashlib.sha256(raw).hexdigest()
+
+          def digest(path):
+              with path.open("rb") as stream:
+                  return hashlib.file_digest(stream, "sha256").hexdigest()
+
+          def get_archive(path, metadata):
+              # 临时地址只用于下载，绝不向存储端发送公开仓令牌。
+              address = os.environ.pop("ARCHIVE_URL")
+              url = urllib.parse.urlsplit(address)
+              require(address.isascii() and len(address) <= 8192 and address.isprintable() and
+                      url.scheme == "https" and url.query and not url.fragment and url.hostname and
+                      url.netloc in (url.hostname, url.hostname + ":443") and
+                      url.hostname.endswith((".blob.core.windows.net", ".actions.githubusercontent.com",
+                                             ".githubusercontent.com")))
+              size, checksum = metadata["archive"]
+              require(0 < size <= LIMIT)
+              with client.open(address, timeout=60) as response, path.open("xb") as out:
+                  require(response.status == 200)
+                  while chunk := response.read(1024 * 1024):
+                      require(out.tell() + len(chunk) <= size)
+                      out.write(chunk)
+              require(path.stat().st_size == size and digest(path) == checksum)
+
+          def unpack(folder, metadata, names):
+              archive_path = folder / "verified.zip"
+              get_archive(archive_path, metadata)
+              with zipfile.ZipFile(archive_path) as package:
+                  require(sorted(package.namelist()) == sorted(names))
+                  for name in names:
+                      size, checksum = metadata["assets"][name]
+                      info = package.getinfo(name)
+                      require(0 < size <= LIMIT and info.file_size == size and not info.is_dir()
+                              and not stat.S_ISLNK(info.external_attr >> 16))
+                      dest = folder / name
+                      with package.open(info) as data, dest.open("xb") as out:
+                          shutil.copyfileobj(data, out)
+                      require(dest.stat().st_size == size and digest(dest) == checksum)
+
+          def api(path, stream=None):
+              # 只读取固定仓信息，写请求只能发往本轮草稿的新增附件接口。
+              headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                         "X-GitHub-Api-Version": "2026-03-10", "Accept": "application/vnd.github+json"}
+              if stream is not None:
+                  headers["Content-Type"] = "application/zip" if stream.name.endswith(".zip") else "application/octet-stream"
+                  headers["Content-Length"] = str(os.fstat(stream.fileno()).st_size)
+              req = urllib.request.Request((API if stream is None else UPLOAD) + path, headers=headers, data=stream)
+              with client.open(req, timeout=180) as response:
+                  return json.loads(response.read(1024 * 1024))
+
+          def checked_draft(meta):
+              repo = api("")
+              require(repo["id"] == 1431960978 and repo["full_name"] == "hanbao-code/Cangoo" and
+                      repo["private"] is False and repo["default_branch"] == "main")
+              for ref in ("heads/main", "tags/" + meta["tag"]):
+                  obj = api("/git/ref/" + ref)["object"]
+                  require(obj["type"] == "commit" and obj["sha"] == meta["commit"])
+              release = api("/releases/" + str(meta["release"]))
+              require(release["id"] == meta["release"] and release["draft"] is True and
+                      release["prerelease"] is False and release["published_at"] is None and
+                      release["tag_name"] == meta["tag"] and release["target_commitish"] == meta["commit"] and
+                      release["name"] == "Windows " + meta["tag"][9:] and
+                      sha(release["body"].replace("\r\n", "\n").encode()) == meta["body"])
+              known = {}
+              for item in release["assets"]:
+                  key = item["name"]
+                  size, checksum = meta["assets"][key]
+                  require(key not in known and item["state"] == "uploaded" and
+                          item["size"] == size and item["digest"] == "sha256:" + checksum)
+                  known[key] = item["id"]
+              require(all(known.get(k) == v for k, v in meta["known"].items()))
+              return known
+
+          def run(folder):
+              inputs = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())["inputs"]
+              require(os.environ["GITHUB_JOB"] in ("rehearsal", "upload") and
+                      re.fullmatch("[0-9a-f]{32}", inputs["request_id"]) and
+                      inputs["ticket"] == sha(inputs["manifest"].encode()).upper())
+              meta = json.loads(inputs["manifest"])
+              require(meta["commit"] == os.environ["GITHUB_SHA"] and
+                      meta["request"] == inputs["request_id"] and
+                      re.fullmatch(r"windows-v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", meta["tag"]))
+              dry = os.environ["GITHUB_JOB"] == "rehearsal"
+              require(type(meta["release"]) is int and (meta["release"] == 0 if dry else meta["release"] > 0))
+              prefix = "cangoo-" + meta["tag"][9:] + "-windows-x64-"
+              names = [prefix + "setup.exe", prefix + "portable.zip"]
+              small = {"sha256sums.txt", "update_manifest_v1.sig", "update_manifest_v1.json", "inno_license.txt"}
+              require(set(meta["assets"]) == (set(names) if dry else set(names) | small))
+              unpack(folder, meta, names)
+              if dry:
+                  print("两个 Windows 文件已核对，演练不写入发行。")
+                  return
+              require(small <= set(meta["known"]))
+              for name in names:
+                  if name in checked_draft(meta):
+                      continue
+                  with (folder / name).open("rb") as stream:
+                      result = api("/releases/" + str(meta["release"]) + "/assets?name=" + name, stream)
+                  size, checksum = meta["assets"][name]
+                  require(result["name"] == name and result["size"] == size and
+                          result["state"] == "uploaded" and result["digest"] == "sha256:" + checksum)
+                  meta["known"][name] = result["id"]
+              require(set(checked_draft(meta)) == set(meta["assets"]))
+              print("两个 Windows 附件均已在草稿中核对，尚未发布。")
+
+          try:
+              with tempfile.TemporaryDirectory() as tmp:
+                  run(Path(tmp))
+          except Exception:
+              # 临时地址、令牌和 HTTP 响应均不进入日志。
+              raise SystemExit("转存未完成。请从本机核对运行与草稿，勿重跑旧链接。") from None
+          PY
+
+  upload:
+    if: >-
+      !inputs.rehearsal && github.repository_id == '1431960978' && github.actor == 'hanbao-code' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps: *verify_and_upload
