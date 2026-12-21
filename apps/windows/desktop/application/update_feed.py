@@ -10,6 +10,8 @@ import time
 from PySide6.QtCore import QObject, QTimer, Qt, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
+from .update_manifest import MAX_WINDOWS_BYTES
+
 
 RELEASES_API = "https://api.github.com/repos/hanbao-code/Cangoo/releases"
 RELEASES_WEB = "https://github.com/hanbao-code/Cangoo/releases/tag/"
@@ -143,21 +145,23 @@ def _release_key(value: dict) -> tuple:
     return parse_version(value["version"]), value["tag"] != "v1.0.0"
 
 
-def installer_size(releases: list[dict], tag: str) -> int:
+def installer_size(releases: list[dict], tag: str, *, portable: bool = False) -> int:
     """仅供预告流量。下载器重新核验附件，绝不凭提示大小决定安装。"""
     version = _tag_version(tag)
     if version is None:
         return 0
-    name = f"cangoo-{version}-windows-x64-setup.exe"
+    suffix = "portable.zip" if portable else "setup.exe"
+    name = f"cangoo-{version}-windows-x64-{suffix}"
     matches = [
         asset for row in releases
         if row["tag_name"] == tag and not row["draft"] and not row["prerelease"]
-        for asset in row["assets"] if isinstance(asset, dict) and asset.get("name") == name
+        for asset in row["assets"] if isinstance(asset, dict) and isinstance(asset.get("name"), str)
+        and asset["name"].casefold() == name.casefold()
     ]
-    if len(matches) != 1 or matches[0].get("state") != "uploaded":
+    if len(matches) != 1 or matches[0]["name"] != name or matches[0].get("state") != "uploaded":
         return 0
     size = matches[0].get("size")
-    return size if type(size) is int and 0 < size <= 512 * 1024 * 1024 else 0
+    return size if type(size) is int and 0 < size <= MAX_WINDOWS_BYTES else 0
 
 
 def select_latest_release(releases: list[dict]) -> dict | None:
@@ -198,6 +202,7 @@ class UpdateFeedClient(QObject):
         self._buffer = bytearray()
         self._latest = None
         self.installer_size = 0
+        self.portable_size = 0
         self._deadline = 0.0
         self._idle_deadline = 0.0
         self._total_timer = QTimer(self)
@@ -333,6 +338,7 @@ class UpdateFeedClient(QObject):
         if latest is not None and (self._latest is None or _release_key(latest) > _release_key(self._latest)):
             self._latest = latest
             self.installer_size = installer_size(releases, latest["tag"])
+            self.portable_size = installer_size(releases, latest["tag"], portable=True)
         has_next = len(releases) >= PAGE_SIZE or _has_next_link(bytes(reply.rawHeader("Link")))
         self._reply = None
         reply.deleteLater()

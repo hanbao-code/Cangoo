@@ -19,10 +19,12 @@ from core.backup import (
     backup_identical_note_targets, backup_note_groups,
     backup_password_content, similar_name_key, validate_backup_payload,
 )
+from core.key_recovery import is_recovery_artifact, recovery_pending
 from desktop.runtime_paths import (
     _is_windows_reparse_point,
     _windows_drive_type,
     database_candidate_syntax_is_safe,
+    references_recovery_file,
 )
 from .record_field_reads import (
     CHUNK_CHARACTERS,
@@ -991,12 +993,16 @@ class BackupController:
             or len(name_bytes) > 1024
             or not value.is_absolute()
             or not database_candidate_syntax_is_safe(value)
-            or _has_reparse_component(value)
+            or is_recovery_artifact(value)
         ):
             raise BackupRejected("INVALID_ARGUMENT")
         try:
+            if _has_reparse_component(value):
+                raise BackupRejected("INVALID_ARGUMENT")
             resolved = value.resolve(strict=source)
-            if _windows_drive_type(resolved) not in {2, 3}:
+            if (_windows_drive_type(resolved) not in {2, 3}
+                    or references_recovery_file(resolved)
+                    or (not source and recovery_pending(resolved, include_empty=True))):
                 raise BackupRejected("INVALID_ARGUMENT")
             return resolved
         except (OSError, RuntimeError) as exc:
@@ -1039,7 +1045,17 @@ def _read_limited(path: Path, limit: int) -> bytes:
     return value
 
 
+def _selection_path_matches(path: Path, *, source: bool) -> bool:
+    # 选定后可能开始改密或更换目录，提交前重新检查原路径和展开后的对象。
+    try:
+        return BackupController._normalize(path, source=source) == path
+    except BackupRejected:
+        return False
+
+
 def read_backup_file(selection: BackupSelection) -> tuple[dict[str, object], str]:
+    if not _selection_path_matches(selection.path, source=True):
+        raise BackupRejected("SELECTION_EXPIRED")
     current_identity = file_identity(selection.path)
     if current_identity is not None and current_identity[2] > BACKUP_FILE_MAX_BYTES:
         raise BackupRejected("BACKUP_LIMIT_EXCEEDED")
@@ -1065,7 +1081,7 @@ def read_backup_file(selection: BackupSelection) -> tuple[dict[str, object], str
 def source_matches(preview: BackupPreview) -> bool:
     if preview.received_snapshot:
         return preview.source_path is None and preview.source_identity is None and not preview.source_ticket
-    if preview.source_path is None:
+    if preview.source_path is None or not _selection_path_matches(preview.source_path, source=True):
         return False
     current_identity = file_identity(preview.source_path)
     if (
@@ -1150,6 +1166,8 @@ def publish_envelope(
     if len(encoded) > BACKUP_FILE_MAX_BYTES:
         raise BackupRejected("BACKUP_LIMIT_EXCEEDED")
     target = selection.path
+    if not _selection_path_matches(target, source=False):
+        raise BackupRejected("SELECTION_EXPIRED")
     if not target.parent.is_dir():
         raise BackupRejected("DATABASE_IO_FAILED")
     temporary: Path | None = None
@@ -1175,6 +1193,8 @@ def publish_envelope(
         authorization_error = authorize()
         if authorization_error is not None:
             raise BackupRejected(authorization_error)
+        if not _selection_path_matches(target, source=False) or file_identity(target) != selection.identity:
+            raise BackupRejected("SELECTION_EXPIRED")
         if selection.identity is None:
             os.rename(temporary, target)
         else:

@@ -95,7 +95,7 @@ _FIXED_COPY = {
     ),
     RendererRecoveryViewState.DATABASE_RECOVERY_FAILED: (
         "数据库恢复未完成",
-        "为保护数据，应用已停止数据库操作并保留加密恢复快照。请退出应用。",
+        "数据库操作已停止。请保留原文件，退出后重新选择原库，按提示核对改密副本。",
     ),
     RendererRecoveryViewState.STARTUP_BLOCKED: (
         "无法安全启动",
@@ -148,7 +148,7 @@ _FIXED_COPY_EN = {
     ),
     RendererRecoveryViewState.DATABASE_RECOVERY_FAILED: (
         "Database recovery did not complete",
-        "Database activity has stopped and an encrypted recovery snapshot was preserved. Exit the app to protect your data.",
+        "Database activity has stopped. Keep the files, exit and select the original vault again to review recovery options.",
     ),
     RendererRecoveryViewState.STARTUP_BLOCKED: (
         "Unable to start safely",

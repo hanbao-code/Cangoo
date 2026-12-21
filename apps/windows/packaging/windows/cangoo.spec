@@ -70,7 +70,14 @@ main = Analysis([str(root / "desktop/product_app.py")], pathex=[str(root)], data
 worker = Analysis([str(root / "desktop/application/strength_worker.py")], pathex=[str(root)],
                   runtime_hooks=runtime_hooks)
 
+# 保留 pyinstaller-hooks-contrib 的标准钩子，字段加密扩展只随主程序收集。
+field_extension = Path("cryptography/hazmat/bindings/_rust.pyd")
 for analysis in (main, worker):
+    bindings = [Path(source).resolve(strict=True) for destination, source, _ in analysis.binaries
+                if Path(destination) == field_extension]
+    expected = [venv / "Lib" / "site-packages" / field_extension] if analysis is main else []
+    if bindings != expected:
+        raise ValueError("字段加密扩展缺失、来源不符或误入评分程序")
     for destination, source, kind in analysis.binaries:
         actual = Path(source).resolve(strict=True)
         if not any(actual.is_relative_to(allowed) for allowed in (venv, base_python, windows)):

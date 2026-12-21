@@ -47,6 +47,20 @@ Windows局域网授权使用[comtypes 1.4.17](https://pypi.org/project/comtypes/
 
 设备配对使用[srp 1.0.22](https://pypi.org/project/srp/1.0.22/)与其依赖[six 1.17.0](https://pypi.org/project/six/1.17.0/)，两者MIT许可原文随帮助资产提供。运行固定srp的Python后端，打包排除旧OpenSSL动态后端；上游源码未修改。安卓继续使用其既有Bouncy Castle，未引入Python配对运行时。
 
+### Windows 字段与备份加密
+
+字段和加密备份使用 [cryptography 51.0.1](https://pypi.org/project/cryptography/51.0.1/) 的 AESGCM 接口。
+PyCryptodome 仍用于安全锁定等功能。下表列出 Windows x64 使用的两个官方安装包和对应源码包，均未修改。
+
+| 安装包 | 安装包 SHA-256 | 源码包 SHA-256 |
+|---|---|---|
+| [cryptography-51.0.1-cp39-abi3-win_amd64.whl](https://pypi.org/project/cryptography/51.0.1/#files) | `f2fba05f966c2b3e7f04b7978ffaf79c6c857d1535b8345968bd81958ff3f89b` | `1f763c5bcb70bd3edcf94ba085ea576de3e1f8ca77703b7c06838a67762d7483` |
+| [typing_extensions-4.16.0-py3-none-any.whl](https://pypi.org/project/typing-extensions/4.16.0/#files) | `481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8` | `dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5` |
+
+`_internal/cryptography/hazmat/bindings/_rust.pyd` 静态链接了 [OpenSSL 4.1.1](https://github.com/openssl/openssl/tree/openssl-4.1.1)。
+这份库与上文 Python 自带的 OpenSSL 1.1.1t 分别保留各自许可。
+软件的第三方许可还收录了 [Cargo.lock](https://github.com/pyca/cryptography/blob/51.0.1/Cargo.lock) 所列 Rust 依赖的许可原文。
+
 ## 替换第三方库
 
 1. 正常退出小仓，另行备份程序目录和用户数据。
@@ -76,6 +90,8 @@ The pysqleet31.1.3 source URL, archive hash and complete project patch are provi
 The patch adjusts Python3.10/MSVC build compatibility and exposes SQLite resource-limit APIs; the sqleet encryption and SQLite engine implementations are unchanged.
 Other Python component versions are pinned in `apps/windows/packaging/windows/requirements.txt`; their versioned source releases are available
 through PyPI. Notices also include bundled native implementations such as libffi and Argon2/Blake2.
+The Windows cryptography 51.0.1 wheel statically links OpenSSL 4.1.1 in `_rust.pyd`.
+Its notices are listed separately from Python's OpenSSL 1.1.1t and include the Rust dependencies in Cargo.lock.
 
 To replace a library, exit Cangoo, back up the program and your data, and build an interface-compatible Windows x64
 library with the matching Python ABI. Runtime libraries are stored beside the executable under `_internal`.

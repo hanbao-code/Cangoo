@@ -39,7 +39,7 @@ class UpdateController(QObject):
         self._run = 0
         self._attempt_id = ""
         self._client = None
-        self._installer_size = 0
+        self._package_size = 0
         self.packages = UpdatePackages(self, package_services)
         self._waiters = []
         self._stored.connect(self._storage_finished, Qt.ConnectionType.QueuedConnection)
@@ -234,7 +234,7 @@ class UpdateController(QObject):
         if self._closed or run != self._run or not self._running:
             return
         client, self._client = self._client, None
-        self._installer_size = getattr(client, "installer_size", 0)
+        self._package_size = getattr(client, "portable_size" if self.packages.portable else "installer_size", 0)
         if client is not None:
             client.deleteLater()
         attempt = self._attempt_id
@@ -261,7 +261,7 @@ class UpdateController(QObject):
                 self._status, self._error = self._saved_status(), "NONE"
                 self._auto_notice = bool(not self._manual and value["enabled"]
                                          and self._status == "UPDATE_AVAILABLE" and self.snapshot()["reminder"] == "NORMAL")
-                self.packages.select(value, fresh=True, size=self._installer_size)
+                self.packages.select(value, fresh=True, size=self._package_size)
         self._finish()
 
     def _query_failed(self, run, value, failure, error):
@@ -326,6 +326,9 @@ class UpdateController(QObject):
 
     def take_install(self):
         return self.packages.take_install()
+
+    def abandon_install(self):
+        self.packages.abandon_install()
 
 
 __all__ = ["UpdateController"]

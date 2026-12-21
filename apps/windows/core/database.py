@@ -58,8 +58,10 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import zip_longest
 from pathlib import Path
 from typing import Callable
 
@@ -77,6 +79,8 @@ from core.backup import (
     validate_backup_payload,
 )
 from core.crypto import CryptoHelper, SecureKeyBuffer
+from core import key_recovery
+from core.key_files import UnsafeVolume, file_stream, pinned_directory
 from core.database_resources import (
     COPY_CHUNK_BYTES, DatabaseMemoryBudget, DatabaseOperationCancelled,
     DatabaseResourceError, bounded_rows, check_cancelled, database_operation,
@@ -151,13 +155,11 @@ class ChangeKeyResult:
 
     status: ChangeKeyStatus
     recovery_snapshot_path: str | None = field(default=None, repr=False)
+    # 只供原生提示使用。清理未完成不改变已经核实的生效密码。
+    issue: str = ""
 
     def __bool__(self) -> bool:
         return self.status is ChangeKeyStatus.SUCCESS
-
-
-class _ChangeKeyCancelled(Exception):
-    """Internal control-flow marker; never crosses the core API boundary."""
 
 
 class _BackupConflictChanged(Exception):
@@ -340,6 +342,10 @@ class DatabaseService:
         try:
             check_cancelled(should_cancel)
             resolved = Path(db_path).resolve(strict=True)
+            if key_recovery.is_recovery_artifact(resolved):
+                self.last_error = "请从原密码库路径检查改密副本"
+                self.last_error_kind = "invalid_path"
+                return False
             initial_identity = self._path_identity(resolved)
 
             def require_initial_identity() -> None:
@@ -884,6 +890,16 @@ class DatabaseService:
             self.last_error = "数据库密码缺失"
             self.last_error_kind = "password_missing"
             return False
+        try:
+            target = Path(db_path).resolve(strict=False)
+        except (OSError, ValueError, RuntimeError, TypeError):
+            self.last_error = "数据库路径无效"
+            self.last_error_kind = "invalid_path"
+            return False
+        if key_recovery.is_recovery_artifact(target) or key_recovery.recovery_pending(target):
+            self.last_error = "该位置有待核对的改密副本"
+            self.last_error_kind = "invalid_path"
+            return False
         # ① 检测文件已存在 → 拒绝（防误覆盖，风险 G.8）
         if os.path.exists(db_path):
             self.last_error = "文件已存在"
@@ -898,7 +914,6 @@ class DatabaseService:
             self.last_error = f"无法创建数据库目录: {exc}"
             self.last_error_kind = self._classify_connection_error(exc)
             return False
-        target = Path(db_path).resolve(strict=False)
         temp_path = None
         con = None
         pending_key = None
@@ -964,6 +979,8 @@ class DatabaseService:
             published_identity = self._path_identity(temp_path)
             # Windows 的 os.rename 不覆盖已存在目标；因此目标若在暂存期
             # 被其他进程创建，本次发布会失败而不会触碰该文件。
+            if key_recovery.recovery_pending(target):
+                raise FileExistsError("目标出现待核对的改密副本")
             os.rename(temp_path, target)
             temp_path = None
             if not self._same_file_identity(
@@ -3258,6 +3275,7 @@ class DatabaseService:
 
         con = None
         try:
+            key_recovery.require_single_file(Path(path))
             if expected_file_sha256 is not None and not hmac.compare_digest(
                 self._change_key_file_sha256(path, should_cancel=should_cancel),
                 expected_file_sha256,
@@ -3265,6 +3283,8 @@ class DatabaseService:
                 return False, None
             check_cancelled(should_cancel)
             con = connect_database(Path(path).resolve(strict=True).as_uri() + "?mode=ro", key=password, uri=True)
+            if con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+                return False, None
             derived_key, needs_migration = self._inspect_product_schema(
                 con, password, should_cancel=should_cancel, full_check=True,
             )
@@ -3348,73 +3368,34 @@ class DatabaseService:
         shutil.copystat(source, target)
 
     def _restore_change_key_snapshot(
-        self,
-        *,
-        database_path: str,
-        snapshot_path: str,
-        snapshot_sha256: str,
-        old_password: str,
-        old_salt: bytes,
-        old_derived_key: bytes,
-        progress: Callable[[str, int, int], None] | None,
+        self, work: key_recovery.ChangeFiles, salt: bytes, old_key: bytes, progress,
     ) -> bool:
-        """Restore through an independent copy while preserving the original."""
-
-        candidate_path = None
-        self._emit_change_key_progress(
-            progress,
-            ChangeKeyProgressPhase.RESTORING,
-            0,
-            1,
-        )
+        """只在本次已发布文件身份和内容均未变化时，用另一份独立副本恢复。"""
+        self._emit_change_key_progress(progress, ChangeKeyProgressPhase.RESTORING, 0, 1)
         try:
-            if not os.path.isfile(snapshot_path):
+            if not work.restore():
                 return False
-            source_size = os.path.getsize(snapshot_path)
-            require_copy_space(os.path.dirname(database_path), source_size, copies=1)
-            candidate_fd, candidate_path = tempfile.mkstemp(
-                prefix=f".{os.path.basename(database_path)}.restore-",
-                suffix=".candidate",
-                dir=os.path.dirname(database_path),
-            )
-            os.close(candidate_fd)
-            self._copy_database_file(snapshot_path, candidate_path, source_size)
-            self._fsync_change_key_file(candidate_path)
-            if not hmac.compare_digest(
-                self._change_key_file_sha256(candidate_path),
-                snapshot_sha256,
-            ):
-                return False
-            os.replace(candidate_path, database_path)
-            candidate_path = None
-            verified, _ = self._verify_change_key_database(
-                database_path,
-                old_password,
-                expected_salt=old_salt,
-                expected_derived_key=old_derived_key,
-                expected_file_sha256=snapshot_sha256,
-            )
-            if verified:
-                self._emit_change_key_progress(
-                    progress,
-                    ChangeKeyProgressPhase.RESTORING,
-                    1,
-                    1,
+            with file_stream(work.path, share=1) as guard:
+                work.check_file(guard, work.record.restored)
+                verified, _ = self._verify_change_key_database(
+                    str(work.path), self.db_key, expected_salt=salt,
+                    expected_derived_key=old_key, expected_file_sha256=work.record.original.digest,
                 )
-            return verified
+                if not verified:
+                    return False
+                self.opened_file_identity = self._path_identity(work.path)
+                self._emit_change_key_progress(progress, ChangeKeyProgressPhase.RESTORING, 1, 1)
+                work.clean()
+                return True
         except Exception:
             return False
-        finally:
-            if candidate_path is not None and os.path.exists(candidate_path):
-                try:
-                    os.remove(candidate_path)
-                except OSError:
-                    pass
 
     def _change_key_terminal_result(
         self,
         status: ChangeKeyStatus,
         recovery_snapshot_path: str | None = None,
+        *,
+        issue: str = "",
     ) -> ChangeKeyResult:
         """Set only stable local error state; backend details never escape."""
 
@@ -3435,6 +3416,7 @@ class DatabaseService:
             self.last_error_kind = "change_failed_recovery_failed"
         return ChangeKeyResult(
             status=status,
+            issue=issue,
             recovery_snapshot_path=(
                 recovery_snapshot_path
                 if status is ChangeKeyStatus.RECOVERY_FAILED
@@ -3442,92 +3424,119 @@ class DatabaseService:
             ),
         )
 
+    # 列清单同时用于逐行改密和逐行核对。只写这里列出的密文，其余列保持原样。
+    _CHANGE_KEY_COLUMNS = (
+        ("TTable", ("account", "password", "notes", "totp_secret", "recovery_codes"),
+         ("platform", "strength", "password_changed_at", "updated_at", "is_favorite")),
+        ("NotesTable", ("title", "content", "created_at", "updated_at"), ("sort_order", "is_favorite")),
+    )
+
     def _reencrypt_all_data(
-        self,
-        con,
-        old_key: bytes,
-        new_key: bytes,
-        *,
-        should_cancel: Callable[[], bool] | None = None,
-        progress: Callable[[str, int, int], None] | None = None,
+        self, con, old_key: bytes, new_key: bytes, *, work, should_cancel=None, progress=None,
         budget: DatabaseMemoryBudget,
     ):
-        """用旧密钥解密全部数据，再用新密钥重新加密（调用方负责 con 的生命周期）
-
-        必须包含 totp_secret 字段（风险 G.1：双层加密字段同步）。
-        is_favorite / strength / password_changed_at 为明文字段，原样回写。
-        """
-        # TTable: 用显式列名 SELECT，避免列顺序问题
-        password_rows = bounded_rows(con, "TTable",
-            "ID, account, password, notes, totp_secret, strength, password_changed_at, is_favorite, recovery_codes",
-            budget=budget)
-        note_rows = bounded_rows(con, "NotesTable", "ID, title, content, created_at, updated_at, is_favorite", budget=budget)
+        """只在候选事务内改写，保留 NULL、空列和已加密的空字符串之间的区别。"""
         total = con.execute("SELECT (SELECT COUNT(*) FROM TTable)+(SELECT COUNT(*) FROM NotesTable)").fetchone()[0]
         completed = 0
-        self._emit_change_key_progress(
-            progress,
-            ChangeKeyProgressPhase.ENCRYPTING,
-            completed,
-            total,
-        )
-        for row in password_rows:
-            if self._change_key_cancel_requested(should_cancel):
-                raise _ChangeKeyCancelled()
-            account = CryptoHelper.decrypt_data(row[1], old_key) if row[1] else None
-            password = CryptoHelper.decrypt_data(row[2], old_key) if row[2] else None
-            notes = CryptoHelper.decrypt_data(row[3], old_key) if row[3] else None
-            totp_secret = CryptoHelper.decrypt_data(row[4], old_key) if row[4] else None
-            recovery_text = CryptoHelper.decrypt_data(row[8], old_key) if row[8] else None
-            if recovery_text is not None:
-                load_codes(recovery_text)
-            # 明文字段，原样回写
-            strength = row[5]
-            password_changed_at = row[6]
-            is_favorite = row[7] if row[7] is not None else 0
-            con.execute(
-                "UPDATE TTable SET account=?, password=?, notes=?, totp_secret=?, "
-                "strength=?, password_changed_at=?, is_favorite=?, recovery_codes=? WHERE ID=?",
-                (CryptoHelper.encrypt_data(account, new_key) if account else None,
-                 CryptoHelper.encrypt_data(password, new_key) if password else None,
-                 CryptoHelper.encrypt_data(notes, new_key) if notes else None,
-                 CryptoHelper.encrypt_data(totp_secret, new_key) if totp_secret else None,
-                 strength, password_changed_at, is_favorite,
-                 CryptoHelper.encrypt_data(recovery_text, new_key) if recovery_text is not None else None, row[0])
+        self._emit_change_key_progress(progress, ChangeKeyProgressPhase.ENCRYPTING, 0, total)
+        if total:
+            check_cancelled(should_cancel)
+            work.reserve_journal(for_key=False)
+        for table, fields, _ in self._CHANGE_KEY_COLUMNS:
+            updates = ", ".join(f"{column}=?" for column in fields)
+            rows = bounded_rows(con, table, "ID, " + ", ".join(fields), budget=budget, suffix="ORDER BY ID")
+            with closing(rows):
+                for row in rows:
+                    check_cancelled(should_cancel)
+                    values = []
+                    for column, encrypted in zip(fields, row[1:]):
+                        if encrypted is None or encrypted == "":
+                            values.append(encrypted)
+                            continue
+                        plain = CryptoHelper.decrypt_data(encrypted, old_key)
+                        if column == "recovery_codes":
+                            load_codes(plain)
+                        values.append(CryptoHelper.encrypt_data(plain, new_key))
+                        plain = ""
+                    con.execute(f"UPDATE {table} SET {updates} WHERE ID=?", (*values, row[0]))
+                    completed += 1
+                    self._emit_change_key_progress(progress, ChangeKeyProgressPhase.ENCRYPTING, completed, total)
+        check_cancelled(should_cancel)
+
+    def _compare_change_key_rows(self, work, new_password, old_key, new_key, should_cancel) -> None:
+        """以不可变 ID 对齐快照与候选，仅保留同时比较的两行。"""
+        with (
+            closing(connect_database(work.snapshot.as_uri() + "?mode=ro", key=self.db_key, uri=True)) as before,
+            closing(connect_database(work.working.as_uri() + "?mode=ro", key=new_password, uri=True)) as after,
+            database_operation(before, should_cancel) as old_budget,
+            database_operation(after, should_cancel) as new_budget,
+        ):
+            checks = [("sqlite_sequence", "name, seq", "rowid", 0), ("_meta", "key, value", "key", 0),
+                      ("sqlite_master", "type, name, tbl_name, sql", "type, name", 0)]
+            for table, fields, rest in self._CHANGE_KEY_COLUMNS:
+                checks.append((table, ", ".join(("ID", *fields, *rest)), "ID", len(fields)))
+            for table, columns, order, count in checks:
+                left = bounded_rows(before, table, columns, budget=old_budget, suffix="ORDER BY " + order)
+                right = bounded_rows(after, table, columns, budget=new_budget, suffix="ORDER BY " + order)
+                with closing(left), closing(right):
+                    for original, candidate in zip_longest(left, right):
+                        check_cancelled(should_cancel)
+                        if original is None or candidate is None:
+                            raise ValueError("候选记录数量变化")
+                        for index, (a, b) in enumerate(zip(original, candidate, strict=True)):
+                            if 0 < index <= count and a not in (None, "") and b not in (None, ""):
+                                a = CryptoHelper.decrypt_data(a, old_key)
+                                b = CryptoHelper.decrypt_data(b, new_key)
+                            if type(a) is not type(b) or a != b:
+                                raise ValueError("候选记录与快照不一致")
+
+    def _prepare_change_key_candidate(self, work, new_password, old_key, salt, authorize, cancel, progress):
+        """先在私有目录完成两层写入。清空口令的授权点在首次解除文件保护之前。"""
+        work.copy_candidate(cancel)
+        self._emit_change_key_progress(progress, ChangeKeyProgressPhase.DERIVING_KEY, 0, 1)
+        new_key = CryptoHelper.derive_key(new_password, salt)
+        self._emit_change_key_progress(progress, ChangeKeyProgressPhase.DERIVING_KEY, 1, 1)
+        check_cancelled(cancel)
+        with (
+            file_stream(work.working, share=3) as held,
+            closing(connect_database(work.working.as_uri() + "?mode=rw", key=self.db_key, uri=True)) as con,
+        ):
+            work.check_file(held, work.record.working, cancel)
+            if self._read_product_salt(con) != salt or con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+                raise ValueError("候选库状态不符")
+            require_copy_space(work.directory, work.record.original.size, copies=1)
+            con.execute("BEGIN IMMEDIATE")
+            with database_operation(con, cancel) as budget:
+                work.record.before_rows = key_recovery.transaction_digest(con, budget)
+                self._reencrypt_all_data(
+                    con, old_key, new_key, work=work, should_cancel=cancel, progress=progress, budget=budget,
+                )
+                # 先登记候选事务的完整结果，覆盖提交后还没来得及登记文件摘要的中断。
+                work.record.written_rows = key_recovery.transaction_digest(con, budget)
+                work.save()
+            con.commit()
+            work.record_candidate(None, converted=False)
+            self._emit_change_key_progress(progress, ChangeKeyProgressPhase.WRITING, 0, 1)
+            check_cancelled(cancel)
+            require_copy_space(work.directory, work.record.original.size, copies=1)
+            if new_password == "":
+                authorize()
+            if self.db_key or new_password:
+                work.reserve_journal(for_key=True)
+            con.change_key(new_password)
+        work.record_candidate(None, converted=True)
+        self._emit_change_key_progress(progress, ChangeKeyProgressPhase.WRITING, 1, 1)
+        with file_stream(work.snapshot, share=1) as snapshot, file_stream(work.working, share=1) as candidate:
+            work.check_file(snapshot, work.record.snapshot, cancel)
+            work.check_file(candidate, work.record.ready, cancel)
+            verified, _ = self._verify_change_key_database(
+                str(work.working), new_password, expected_salt=salt, expected_derived_key=new_key,
+                should_cancel=cancel,
             )
-            completed += 1
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.ENCRYPTING,
-                completed,
-                total,
-            )
-        # NotesTable: title / content / created_at / updated_at 加密
-        for row in note_rows:
-            if self._change_key_cancel_requested(should_cancel):
-                raise _ChangeKeyCancelled()
-            title = CryptoHelper.decrypt_data(row[1], old_key) if row[1] else None
-            content = CryptoHelper.decrypt_data(row[2], old_key) if row[2] else None
-            created = CryptoHelper.decrypt_data(row[3], old_key) if row[3] else None
-            updated = CryptoHelper.decrypt_data(row[4], old_key) if row[4] else None
-            is_favorite = row[5] if row[5] is not None else 0
-            con.execute(
-                "UPDATE NotesTable SET title=?, content=?, created_at=?, updated_at=?, is_favorite=? "
-                "WHERE ID=?",
-                (CryptoHelper.encrypt_data(title, new_key) if title else None,
-                 CryptoHelper.encrypt_data(content, new_key) if content else None,
-                 CryptoHelper.encrypt_data(created, new_key) if created else None,
-                 CryptoHelper.encrypt_data(updated, new_key) if updated else None,
-                 is_favorite, row[0])
-            )
-            completed += 1
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.ENCRYPTING,
-                completed,
-                total,
-            )
-        if self._change_key_cancel_requested(should_cancel):
-            raise _ChangeKeyCancelled()
+            if not verified:
+                raise ValueError("候选库全库校验失败")
+            self._compare_change_key_rows(work, new_password, old_key, new_key, cancel)
+        return new_key
 
     def change_key_atomic(
         self,
@@ -3537,17 +3546,7 @@ class DatabaseService:
         authorize_commit: Callable[[], bool] | None = None,
         progress: Callable[[str, int, int], None] | None = None,
     ) -> ChangeKeyResult:
-        """Atomically re-encrypt the database and return its verified state.
-
-        ``should_cancel`` is cooperative only before the first ``commit``.
-        ``authorize_commit`` is called exactly once immediately before that
-        boundary; anything other than an explicit ``True`` cancels.  Once the
-        boundary is authorized, cancellation is deliberately ignored and the
-        operation converges to SUCCESS, RESTORED, or RECOVERY_FAILED.
-
-        ``progress`` receives only ``(fixed_phase, completed, total)``.  It is
-        observational and cannot affect the database operation.
-        """
+        """只修改候选，核验后一次切换。授权后不再把任何结果报告为取消。"""
 
         self.last_error = None
         self.last_error_kind = None
@@ -3576,343 +3575,144 @@ class DatabaseService:
         if self._change_key_cancel_requested(should_cancel):
             return self._change_key_terminal_result(ChangeKeyStatus.CANCELLED)
 
-        database_path = os.path.abspath(self.db_name)
-        old_password = self.db_key
-        original_buffer = self.derived_key
-        old_derived_key = None
-        old_salt = None
-        new_derived_key = None
-        new_buffer = None
-        snapshot_path = None
-        snapshot_sha256 = None
-        con = None
-        commit_boundary_crossed = False
-        old_buffer_touched = False
-
-        def close_connection(*, rollback: bool) -> None:
-            nonlocal con
-            if con is None:
-                return
-            try:
-                if rollback:
-                    con.rollback()
-            except Exception:
-                pass
-            try:
-                con.close()
-            except Exception:
-                pass
-            con = None
-
-        def ensure_old_buffer_after_restore() -> bool:
-            nonlocal original_buffer
-            if not old_buffer_touched:
-                return True
-            replacement = None
-            try:
-                replacement = SecureKeyBuffer(old_derived_key)
-                try:
-                    original_buffer.destroy()
-                except Exception:
-                    pass
-                self.derived_key = replacement
-                self.db_key = old_password
-                original_buffer = replacement
-                return True
-            except Exception:
-                if replacement is not None:
-                    try:
-                        replacement.destroy()
-                    except Exception:
-                        pass
-                return False
-
-        def remove_snapshot() -> bool:
-            nonlocal snapshot_path
-            if snapshot_path is None:
-                return True
-            try:
-                os.remove(snapshot_path)
-                snapshot_path = None
-                return True
-            except OSError:
-                return False
-
-        def refresh_identity_after_restore() -> bool:
-            """只在已验证的内部恢复替换后接受新的文件对象身份。"""
-
-            try:
-                self.opened_file_identity = self._path_identity(
-                    Path(database_path)
-                )
-                return True
-            except Exception:
-                return False
-
-        def recover_from_snapshot() -> ChangeKeyResult:
-            nonlocal new_buffer
-            close_connection(rollback=False)
-            if new_buffer is not None:
-                try:
-                    new_buffer.destroy()
-                except Exception:
-                    pass
-                new_buffer = None
-            if (
-                snapshot_path is None
-                or snapshot_sha256 is None
-                or old_salt is None
-                or old_derived_key is None
-                or not self._restore_change_key_snapshot(
-                    database_path=database_path,
-                    snapshot_path=snapshot_path,
-                    snapshot_sha256=snapshot_sha256,
-                    old_password=old_password,
-                    old_salt=old_salt,
-                    old_derived_key=old_derived_key,
-                    progress=progress,
-                )
-                or not ensure_old_buffer_after_restore()
-                or not refresh_identity_after_restore()
-                or not remove_snapshot()
-            ):
-                self._emit_change_key_progress(
-                    progress,
-                    ChangeKeyProgressPhase.FINALIZING,
-                    0,
-                    1,
-                )
-                return self._change_key_terminal_result(
-                    ChangeKeyStatus.RECOVERY_FAILED,
-                    snapshot_path
-                    if snapshot_path is not None
-                    and os.path.exists(snapshot_path)
-                    else None,
-                )
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.FINALIZING,
-                1,
-                1,
-            )
-            return self._change_key_terminal_result(ChangeKeyStatus.RESTORED)
-
-        def finish_precommit(
-            status: ChangeKeyStatus,
-        ) -> ChangeKeyResult:
-            close_connection(rollback=True)
-            verified = False
-            if (
-                old_salt is not None
-                and old_derived_key is not None
-                and snapshot_sha256 is not None
-            ):
-                verified, _ = self._verify_change_key_database(
-                    database_path,
-                    old_password,
-                    expected_salt=old_salt,
-                    expected_derived_key=old_derived_key,
-                    expected_file_sha256=snapshot_sha256,
-                )
-            if verified:
-                if remove_snapshot():
-                    return self._change_key_terminal_result(status)
-                return self._change_key_terminal_result(
-                    ChangeKeyStatus.RECOVERY_FAILED,
-                    snapshot_path,
-                )
-            return recover_from_snapshot()
-
+        path = Path(self.db_name)
+        work = None
         try:
-            old_derived_key = original_buffer.use()
-            try:
-                original_buffer.lock()
-            except Exception:
-                pass
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.VALIDATING,
-                0,
-                1,
-            )
-            healthy, old_salt = self._verify_change_key_database(
-                database_path,
-                old_password,
-                expected_derived_key=old_derived_key,
-                should_cancel=should_cancel,
-            )
-            if not healthy or old_salt is None:
-                return self._change_key_terminal_result(
-                    ChangeKeyStatus.UNCHANGED
+            with pinned_directory(path.parent), file_stream(path, share=5) as source:
+                if key_recovery.recovery_pending(path):
+                    return self._change_key_terminal_result(ChangeKeyStatus.UNCHANGED, issue="PENDING")
+                key_recovery.require_single_file(path)
+                old_key = self.derived_key.use()
+                self.derived_key.lock()
+                self._emit_change_key_progress(progress, ChangeKeyProgressPhase.VALIDATING, 0, 1)
+                healthy, salt = self._verify_change_key_database(
+                    str(path), self.db_key, expected_derived_key=old_key, should_cancel=should_cancel,
                 )
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.VALIDATING,
-                1,
-                1,
-            )
-            if self._change_key_cancel_requested(should_cancel):
-                return self._change_key_terminal_result(
-                    ChangeKeyStatus.CANCELLED
-                )
+                if not healthy or salt is None or not self.bound_identity_is_current():
+                    return self._change_key_terminal_result(ChangeKeyStatus.UNCHANGED, issue="BLOCKED")
+                self._emit_change_key_progress(progress, ChangeKeyProgressPhase.VALIDATING, 1, 1)
+                check_cancelled(should_cancel)
+                with key_recovery.begin_change(path, source, salt, should_cancel) as work:
+                    status = self._change_key_in_workspace(
+                        work, source, new_password, old_key, salt,
+                        should_cancel, authorize_commit, progress,
+                    )
+            if status is ChangeKeyStatus.RECOVERY_FAILED:
+                self.disconnect()
+                return self._change_key_terminal_result(status, str(work.snapshot))
+            issue = "" if work.cleaned else "PENDING"
+            if status is ChangeKeyStatus.UNCHANGED and not issue:
+                issue = "BLOCKED"
+            return self._change_key_terminal_result(status, issue=issue)
+        except DatabaseOperationCancelled:
+            return self._change_key_terminal_result(ChangeKeyStatus.CANCELLED)
+        except UnsafeVolume:
+            return self._change_key_terminal_result(ChangeKeyStatus.UNCHANGED, issue="UNSUPPORTED")
+        except Exception:
+            if work is not None:
+                self.disconnect()
+                return self._change_key_terminal_result(ChangeKeyStatus.RECOVERY_FAILED, str(work.snapshot))
+            return self._change_key_terminal_result(ChangeKeyStatus.UNCHANGED, issue="BLOCKED")
 
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.READING,
-                0,
-                1,
-            )
-            snapshot_path, snapshot_sha256 = self._create_change_key_snapshot(
-                database_path, should_cancel=should_cancel,
-            )
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.READING,
-                1,
-                1,
-            )
-            if self._change_key_cancel_requested(should_cancel):
-                return finish_precommit(ChangeKeyStatus.CANCELLED)
+    def _change_key_in_workspace(
+        self, work, source, new_password, old_key, salt, should_cancel, authorize_commit, progress,
+    ) -> ChangeKeyStatus:
+        authorized = False
+        switching = False
+        published = False
+        retiring_key = False
+        pending_key = None
 
-            con = self._connect_bound()
-            transaction_salt = self._read_product_salt(con)
-            if not hmac.compare_digest(transaction_salt, old_salt):
-                raise RuntimeError("change-key salt changed")
+        def cancel():
+            return not authorized and self._change_key_cancel_requested(should_cancel)
 
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.DERIVING_KEY,
-                0,
-                1,
-            )
-            new_derived_key = CryptoHelper.derive_key(
-                new_password,
-                transaction_salt,
-            )
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.DERIVING_KEY,
-                1,
-                1,
-            )
-            if self._change_key_cancel_requested(should_cancel):
-                return finish_precommit(ChangeKeyStatus.CANCELLED)
-
-            con.execute("BEGIN IMMEDIATE")
-            with database_operation(con, should_cancel) as budget:
-                self._reencrypt_all_data(
-                    con, old_derived_key, new_derived_key,
-                    should_cancel=should_cancel, progress=progress, budget=budget,
-                )
-            if self._change_key_cancel_requested(should_cancel):
-                raise _ChangeKeyCancelled()
-
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.COMMITTING,
-                0,
-                1,
-            )
+        def authorize():
+            nonlocal authorized
+            if authorized:
+                raise RuntimeError("重复请求改密提交")
+            check_cancelled(cancel)
             if authorize_commit is not None:
                 try:
-                    authorized = authorize_commit() is True
+                    allowed = authorize_commit() is True
                 except Exception:
-                    authorized = False
-                if not authorized:
-                    raise _ChangeKeyCancelled()
+                    allowed = False
+                if not allowed:
+                    raise DatabaseOperationCancelled("改密提交未获授权")
+            authorized = True
 
-            # No cancellation checks are permitted beyond this assignment.
-            commit_boundary_crossed = True
-            self._commit_bound(con)
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.COMMITTING,
-                1,
-                1,
-            )
-
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.WRITING,
-                0,
-                1,
-            )
-            con.change_key(new_password)
-            self._assert_bound_identity()
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.WRITING,
-                1,
-                1,
-            )
-            close_connection(rollback=False)
-
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.FINALIZING,
-                0,
-                3,
-            )
-            verified, _ = self._verify_change_key_database(
-                database_path,
-                new_password,
-                expected_salt=old_salt,
-                expected_derived_key=new_derived_key,
-            )
-            if not verified:
-                raise RuntimeError("change-key new database verification failed")
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.FINALIZING,
-                1,
-                3,
-            )
-            new_buffer = SecureKeyBuffer(new_derived_key)
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.FINALIZING,
-                2,
-                3,
-            )
-
-            # Keep the verified recovery point until both the new buffer and
-            # destruction of the old native buffer have succeeded.
-            old_buffer_touched = True
-            original_buffer.destroy()
-            self.derived_key = None
-            if not remove_snapshot():
-                raise OSError("change-key snapshot cleanup failed")
-
-            self.db_key = new_password
-            self.derived_key = new_buffer
-            new_buffer = None
-            self._emit_change_key_progress(
-                progress,
-                ChangeKeyProgressPhase.FINALIZING,
-                3,
-                3,
-            )
-            return self._change_key_terminal_result(ChangeKeyStatus.SUCCESS)
-        except (_ChangeKeyCancelled, DatabaseOperationCancelled):
-            if snapshot_path is None:
-                return self._change_key_terminal_result(ChangeKeyStatus.CANCELLED)
-            return finish_precommit(ChangeKeyStatus.CANCELLED)
-        except Exception:
-            close_connection(rollback=not commit_boundary_crossed)
-            if snapshot_path is None or snapshot_sha256 is None:
-                return self._change_key_terminal_result(
-                    ChangeKeyStatus.UNCHANGED
+        try:
+            # 长时间复制与核对时拒绝共享删除。进入切换时仍有全程禁写的 source 句柄。
+            with file_stream(work.path, share=1) as pinned:
+                work.check_file(pinned, work.record.original, cancel)
+                self._emit_change_key_progress(progress, ChangeKeyProgressPhase.READING, 0, 1)
+                work.copy_snapshot(source, cancel)
+                valid, _ = self._verify_change_key_database(
+                    str(work.snapshot), self.db_key, expected_salt=salt, expected_derived_key=old_key,
+                    expected_file_sha256=work.record.original.digest, should_cancel=cancel,
                 )
-            if not commit_boundary_crossed:
-                return finish_precommit(ChangeKeyStatus.UNCHANGED)
-            return recover_from_snapshot()
+                if not valid:
+                    raise OSError("改密快照验证失败")
+                self._emit_change_key_progress(progress, ChangeKeyProgressPhase.READING, 1, 1)
+                new_key = self._prepare_change_key_candidate(
+                    work, new_password, old_key, salt, authorize, cancel, progress,
+                )
+                pending_key = SecureKeyBuffer(new_key)
+                work.stage_candidate(cancel)
+                self._emit_change_key_progress(progress, ChangeKeyProgressPhase.COMMITTING, 0, 1)
+                work.check_file(pinned, work.record.original, cancel)
+                if not self.bound_identity_is_current():
+                    raise OSError("改密源库已变化")
+                if not authorized:
+                    authorize()
+            switching = True
+            result = work.publish(source)
+            if result == "UNCHANGED":
+                switching = False
+                raise OSError("未完成文件切换")
+            if result != "PUBLISHED":
+                return ChangeKeyStatus.RECOVERY_FAILED
+            published = True
+            source.close()
+            self._emit_change_key_progress(progress, ChangeKeyProgressPhase.COMMITTING, 1, 1)
+            self._emit_change_key_progress(progress, ChangeKeyProgressPhase.FINALIZING, 0, 3)
+            with file_stream(work.path, share=1) as current:
+                work.check_file(current, work.record.ready)
+                valid, _ = self._verify_change_key_database(
+                    str(work.path), new_password, expected_salt=salt, expected_derived_key=new_key,
+                )
+                if not valid:
+                    raise OSError("正式库重开验证失败")
+                self._emit_change_key_progress(progress, ChangeKeyProgressPhase.FINALIZING, 1, 3)
+                key_recovery.require_single_file(work.path)
+                work.check_file(current, work.record.ready)
+                current_id = self._path_identity(work.path)
+                if current_id[:2] != work.record.ready.identity:
+                    raise OSError("正式库不是已核实的候选")
+                retiring_key = True
+                self.derived_key.destroy()
+                self.db_key, self.derived_key = new_password, pending_key
+                self.opened_file_identity = current_id
+                pending_key = None
+                self._emit_change_key_progress(progress, ChangeKeyProgressPhase.FINALIZING, 2, 3)
+                if work.clean():
+                    self._emit_change_key_progress(progress, ChangeKeyProgressPhase.FINALIZING, 3, 3)
+            return ChangeKeyStatus.SUCCESS
+        except Exception as exc:
+            if switching:
+                if (published and not retiring_key
+                        and self._restore_change_key_snapshot(work, salt, old_key, progress)):
+                    return ChangeKeyStatus.RESTORED
+                return ChangeKeyStatus.RECOVERY_FAILED
+            # 从未在原库上写入。只在同一原件仍可核实时清理本次副本，不做覆盖式回滚。
+            if not work._matches(work.path, work.record.original):
+                return ChangeKeyStatus.RECOVERY_FAILED
+            work.clean(self.db_key)
+            if not authorized and isinstance(exc, DatabaseOperationCancelled):
+                return ChangeKeyStatus.CANCELLED
+            return ChangeKeyStatus.UNCHANGED
         finally:
-            close_connection(rollback=not commit_boundary_crossed)
-            if new_buffer is not None:
-                try:
-                    new_buffer.destroy()
-                except Exception:
-                    pass
+            if pending_key is not None:
+                pending_key.destroy()
 
     def change_key(self, new_password: str) -> bool:
         """Backward-compatible bool wrapper around ``change_key_atomic``."""

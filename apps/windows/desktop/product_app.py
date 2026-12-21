@@ -8,11 +8,13 @@
 from __future__ import annotations
 
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import re
 import sys
 
 from desktop.host.diagnostics import (
+    PRODUCT_RENDERING,
     STARTUP_REFUSAL_EXIT_CODE,
     StartupBlockReason,
     UnsafeWebEngineConfiguration,
@@ -34,10 +36,8 @@ _SAFE_DETAIL_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,63}\Z")
 _RENDERING_ENVIRONMENT_KEYS = (
     "QT_QUICK_BACKEND",
     "QMLSCENE_DEVICE",
-    "QSG_RHI_BACKEND",
+    *(key for key, _value in PRODUCT_RENDERING),
     "QT_OPENGL",
-    "QT_WIDGETS_RHI",
-    "QT_WIDGETS_RHI_BACKEND",
     "QT_D3D_ADAPTER_INDEX",
     "QSG_RHI_ADAPTER_INDEX",
     "QSG_RHI_PREFER_SOFTWARE_RENDERER",
@@ -132,9 +132,7 @@ def _configure_product_rendering() -> None:
         "QSG_RHI_ADAPTER_INDEX", "QSG_RHI_PREFER_SOFTWARE_RENDERER",
     ):
         os.environ.pop(key, None)
-    os.environ["QSG_RHI_BACKEND"] = "d3d11"
-    os.environ["QT_WIDGETS_RHI"] = "1"
-    os.environ["QT_WIDGETS_RHI_BACKEND"] = "d3d11"
+    os.environ.update(PRODUCT_RENDERING)
 
 
 def _create_product_window(paths: RuntimePaths, *, update_client_factory=None):
@@ -223,12 +221,15 @@ def _run_product_window(application, window) -> int:
         and (cleanup.complete or clipboard_resolved)
         and (not window.exit_teardown_failures or clipboard_resolved)
     )
-    if not clean_exit:
-        return PRODUCT_RUNTIME_FAILURE_EXIT_CODE
     runtime = getattr(window, "m4_runtime", None)
+    if not clean_exit or not cleanup.complete or window.exit_teardown_failures:
+        abandon = getattr(getattr(runtime, "updates", None), "abandon_install", None)
+        if abandon:
+            abandon()
+        return 0 if clean_exit else PRODUCT_RUNTIME_FAILURE_EXIT_CODE
     # 剪贴板重试可以完成普通退出，但重试期间已撤下电源及锁屏观察。
     # 不能把迟来的清理成功当作仍然有效的安装同意。
-    if runtime is not None and cleanup.complete and not window.exit_teardown_failures:
+    if runtime is not None:
         install = runtime.updates.take_install()
         if install is not None:
             from desktop.application.update_install import launch_install
@@ -277,20 +278,24 @@ def main(argv: list[str] | None = None) -> int:
             StartupBlockReason.HOST_INITIALIZATION
         )
 
-    try:
-        if not _ensure_terms_accepted(paths):
-            return 0
-        window = _create_product_window(paths)
-    except Exception:
-        return _show_startup_failure(
-            StartupBlockReason.HOST_INITIALIZATION
-        )
-
-    try:
-        return _run_product_window(application, window)
-    except Exception:
-        print("PDM_PRODUCT_RUNTIME_FAILED", file=sys.stderr)
-        return PRODUCT_RUNTIME_FAILURE_EXIT_CODE
+    with ExitStack() as lifetime:
+        try:
+            # 便携程序运行期间保持标记的共享读句柄。助手取得独占资格后其他副本不能再从同一位置进入。
+            from desktop.runtime_paths import DeploymentMode, PORTABLE_MARKER_CONTENT, PORTABLE_MARKER_NAME
+            if getattr(paths, "mode", None) is DeploymentMode.PORTABLE:
+                marker = lifetime.enter_context((paths.executable_dir / PORTABLE_MARKER_NAME).open("rb"))
+                if marker.read(128) != PORTABLE_MARKER_CONTENT.encode("ascii"):
+                    return _show_startup_failure(StartupBlockReason.RUNTIME_PATHS)
+            if not _ensure_terms_accepted(paths):
+                return 0
+            window = _create_product_window(paths)
+        except Exception:
+            return _show_startup_failure(StartupBlockReason.HOST_INITIALIZATION)
+        try:
+            return _run_product_window(application, window)
+        except Exception:
+            print("PDM_PRODUCT_RUNTIME_FAILED", file=sys.stderr)
+            return PRODUCT_RUNTIME_FAILURE_EXIT_CODE
 
 
 if __name__ == "__main__":

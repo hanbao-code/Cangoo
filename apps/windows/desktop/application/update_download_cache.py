@@ -1,4 +1,4 @@
-"""安装包的本机私有缓存。回执用于定位，自有文件还需核对句柄身份和内容。"""
+"""安装和便携更新的独立本机缓存。回执用于定位，自有文件还需核对句柄身份和内容。"""
 
 from __future__ import annotations
 
@@ -18,13 +18,14 @@ import sys
 import time
 from uuid import uuid4
 
+from core.key_files import create_private_directory, pinned_directory
 from desktop.runtime_paths import _windows_drive_type, database_candidate_syntax_is_safe
 
 from .update_download_network import DownloadError
-from .update_manifest import UpdatePackage, verify_manifest
+from .update_manifest import UpdatePackage, verify_manifest, version_parts
 
 
-_LIFETIME = 7 * 86400
+_LIFETIME_NS = 7 * 86400 * 1_000_000_000
 _RECEIPT_LIMIT = 32 * 1024
 # 不继承外层额外的用户授权。新建的子文件继承系统、管理员和所有者权限。
 _PRIVATE_DACL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
@@ -132,7 +133,37 @@ def _identity(stream) -> tuple[int, int, int]:
 
 
 @contextmanager
-def locked_cache(root: Path, *, create: bool):
+def _portable_directory(root: Path, *, create: bool):
+    """按当前机器和便携副本分目录；程序文件或 data/ 不参与存储。"""
+    if (not re.fullmatch("[0-9a-f]{64}", root.name) or root.parent.name != "PortableUpdates"
+            or _windows_drive_type(root) != 3 or not database_candidate_syntax_is_safe(root)):
+        raise DownloadError("STORAGE")
+    with pinned_directory(root.parent, private=True), ExitStack() as stack:
+        if create:
+            try:
+                create_private_directory(root)
+            except FileExistsError:
+                pass
+        try:
+            stack.enter_context(pinned_directory(root, private=True))
+        except FileNotFoundError:
+            if create:
+                raise
+            yield False
+            return
+        yield True
+
+
+@contextmanager
+def locked_cache(root: Path, *, create: bool, portable: bool = False):
+    if portable:
+        with _portable_directory(root, create=create) as active:
+            if active:
+                with _file(root / "download.lock", lock=True):
+                    yield True
+            else:
+                yield False
+        return
     if (not root.is_absolute() or ".." in root.parts or root == root.parent
             or not database_candidate_syntax_is_safe(root) or _windows_drive_type(root) != 3):
         raise DownloadError("STORAGE")
@@ -156,27 +187,46 @@ def locked_cache(root: Path, *, create: bool):
 
 
 @dataclass(frozen=True)
+class SignedPackage:
+    package: UpdatePackage
+    manifest: bytes = field(repr=False)
+    signature: bytes = field(repr=False)
+
+
+@dataclass(frozen=True)
 class VerifiedDownload:
     package: UpdatePackage
     path: Path = field(repr=False)
     identity: tuple[int, int, int] = field(default=(), repr=False)
+    current: SignedPackage | None = field(default=None, repr=False)
+    target: SignedPackage | None = field(default=None, repr=False)
 
     def expired(self) -> bool:
-        return not 0 <= time.time() - self.identity[2] / 1_000_000_000 < _LIFETIME
+        # 同一 Windows 时钟刻度经两种浮点换算可能相差一个尾数位，导致刚收到的包被当作未来文件。
+        return not 0 <= time.time_ns() - self.identity[2] < _LIFETIME_NS
 
 
 def _encode(record: dict) -> bytes:
     return json.dumps(record, separators=(",", ":"), sort_keys=True).encode("ascii")
 
 
-def _receipt_path(root: Path, key: bytes) -> Path:
+def _receipt_path(root: Path, key: bytes, *, portable: bool = False) -> Path:
     # 过渡版本换公钥时不能继续信任旧回执，也不能因旧签名无法通过而阻断新版本。
-    return root / f"receipt_{hashlib.sha256(key).hexdigest()}.json"
+    prefix = "portable_receipt" if portable else "receipt"
+    return root / f"{prefix}_{hashlib.sha256(key).hexdigest()}.json"
 
 
-def read_receipt(root: Path, key: bytes) -> VerifiedDownload | None:
+def _signed(version, manifest, signature, key, *, portable):
+    body = base64.b64decode(manifest, validate=True)
+    proof = base64.b64decode(signature, validate=True)
+    package = verify_manifest(body, proof, version=version, public_key=key, portable=portable,
+                              system_version=sys.getwindowsversion().build)
+    return SignedPackage(package, body, proof)
+
+
+def read_receipt(root: Path, key: bytes, *, portable: bool = False) -> VerifiedDownload | None:
     try:
-        with _file(_receipt_path(root, key)) as stream:
+        with _file(_receipt_path(root, key, portable=portable)) as stream:
             data = stream.read(_RECEIPT_LIMIT + 1)
     except FileNotFoundError:
         return None
@@ -184,20 +234,28 @@ def read_receipt(root: Path, key: bytes) -> VerifiedDownload | None:
         raise DownloadError("INVALID")
     try:
         record = json.loads(data.decode("ascii"))
-        if (type(record) is not dict or set(record) != {"name", "version", "identity", "manifest", "signature"}
+        keys = {"name", "version", "identity", "manifest", "signature"}
+        if portable:
+            keys.update(("instance", "currentVersion", "currentManifest", "currentSignature"))
+        if (type(record) is not dict or set(record) != keys
                 or type(record["identity"]) is not list or len(record["identity"]) != 3
                 or any(type(number) is not int or not 0 <= number < 2**128 for number in record["identity"])
                 or _encode(record) != data):
             raise ValueError
-        package = verify_manifest(
-            base64.b64decode(record["manifest"], validate=True),
-            base64.b64decode(record["signature"], validate=True),
-            version=record["version"], public_key=key, system_version=sys.getwindowsversion().build,
-        )
-        prefix = re.escape(f"Cangoo-{package.version}-Setup-")
-        if not re.fullmatch(prefix + r"[0-9a-f]{32}\.exe", record["name"]):
+        target = _signed(record["version"], record["manifest"], record["signature"], key, portable=portable)
+        current = None
+        if portable:
+            current = _signed(record["currentVersion"], record["currentManifest"], record["currentSignature"],
+                              key, portable=True)
+            if (record["instance"] != root.name or
+                    version_parts(current.package.version) >= version_parts(target.package.version)):
+                raise ValueError
+        name = re.escape(f"Cangoo-{target.package.version}-")
+        pattern = r"Portable-[0-9a-f]{32}\.zip" if portable else r"Setup-[0-9a-f]{32}\.exe"
+        if not re.fullmatch(name + pattern, record["name"]):
             raise ValueError
-        return VerifiedDownload(package, root / record["name"], tuple(record["identity"]))
+        return VerifiedDownload(target.package, root / record["name"], tuple(record["identity"]),
+                                current, target if portable else None)
     except (ValueError, UnicodeError, TypeError, RecursionError):
         raise DownloadError("INVALID") from None
 
@@ -207,16 +265,22 @@ def _save_receipt(download: VerifiedDownload, manifest: bytes, signature: bytes,
     record = dict(name=download.path.name, version=download.package.version, identity=download.identity,
                   manifest=base64.b64encode(manifest).decode("ascii"),
                   signature=base64.b64encode(signature).decode("ascii"))
-    target = _receipt_path(download.path.parent, key)
+    portable = download.current is not None
+    if portable:
+        current = download.current
+        record.update(instance=download.path.parent.name, currentVersion=current.package.version,
+                      currentManifest=base64.b64encode(current.manifest).decode("ascii"),
+                      currentSignature=base64.b64encode(current.signature).decode("ascii"))
+    target = _receipt_path(download.path.parent, key, portable=portable)
     with _staged_bytes(download.path.parent, "receipt", _encode(record)) as (temp, _):
         if previous is None:
             # Windows rename 在目标已出现时失败，不覆盖下载期间新出现的未知文件。
             temp.rename(target)
-        elif read_receipt(target.parent, key) == previous:
+        elif read_receipt(target.parent, key, portable=portable) == previous:
             os.replace(temp, target)
         else:
             raise DownloadError("INVALID")
-    if read_receipt(target.parent, key) != download:
+    if read_receipt(target.parent, key, portable=portable) != download:
         raise DownloadError("STORAGE")
 
 
@@ -232,11 +296,67 @@ def _staged_bytes(root: Path, prefix: str, payload: bytes):
         _discard_on_close(output, False)
     try:
         yield temp, identity
-    except (OSError, DownloadError):
+    except (OSError, ValueError, DownloadError):
         with _file(temp, removable=True) as output:
             if _identity(output) == identity:
                 _discard_on_close(output, True)
         raise
+
+
+@contextmanager
+def _policy_lock(root):
+    """允许不同窗口的短暂偏好提交串行完成，文件持续被占用时不凭旧设置下载。"""
+    deadline = time.monotonic() + 1
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(_file(root / "policy.lock", lock=True))
+                break
+            except DownloadError as failure:
+                if failure.code != "BUSY" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+        yield
+
+
+def portable_policy(root: Path, update, *, write: bool) -> dict:
+    """同一副本跨进程共享偏好；下载期间可另行取消计费许可，不占用载荷写锁。"""
+    with _portable_directory(root, create=write) as active:
+        if not active:
+            return update(None)
+        with _policy_lock(root):
+            target = root / "policy.json"
+            previous = None
+            try:
+                with _file(target) as stream:
+                    previous = _identity(stream)
+                    data = stream.read(2049)
+            except FileNotFoundError:
+                value = None
+            else:
+                if len(data) > 2048:
+                    raise ValueError("下载偏好超出上限")
+                record = json.loads(data.decode("ascii"))
+                if (type(record) is not dict or set(record) != {"instance", "options"}
+                        or record["instance"] != root.name or type(record["options"]) is not dict
+                        or _encode(record) != data):
+                    raise ValueError("不能使用来自其他副本的下载偏好")
+                value = record["options"]
+            options = update(value)
+            if write and options != value:
+                payload = _encode(dict(instance=root.name, options=options))
+                with _staged_bytes(root, "policy", payload) as (temp, _):
+                    if previous is None:
+                        temp.rename(target)
+                    else:
+                        with _file(target) as current:
+                            if _identity(current) != previous or current.read(2049) != data:
+                                raise ValueError("提交前下载偏好已变化")
+                        os.replace(temp, target)
+                with _file(target) as saved:
+                    if saved.read(2049) != payload:
+                        raise OSError("下载偏好回读不符")
+            return options
 
 
 def stage_helper(root: Path, payload: bytes, digest: str) -> Path:
@@ -298,9 +418,13 @@ def verify_cached(download: VerifiedDownload, *, cancel=None, remove=False) -> b
 
 
 def save_package(root: Path, package: UpdatePackage, manifest: bytes, signature: bytes,
-                 *, key: bytes, previous: VerifiedDownload | None, receive, cancel, progress) -> VerifiedDownload:
+                 *, key: bytes, previous: VerifiedDownload | None, receive, cancel, progress,
+                 current: SignedPackage | None = None) -> VerifiedDownload:
     # 系统确认窗口展示真实文件名，先显示产品和版本，再用随机后缀避免覆盖旧文件。
-    path = root / f"Cangoo-{package.version}-Setup-{uuid4().hex}.exe"
+    if (current is not None) != (package.payload_sha256 is not None):
+        raise DownloadError("INVALID")
+    kind, suffix = ("Portable", "zip") if current else ("Setup", "exe")
+    path = root / f"Cangoo-{package.version}-{kind}-{uuid4().hex}.{suffix}"
     with _file(path, new=True) as stream:
         _discard_on_close(stream, True)
         receive(stream)
@@ -310,7 +434,8 @@ def save_package(root: Path, package: UpdatePackage, manifest: bytes, signature:
         _verify_file(stream, package, cancel)
         if cancel.is_set():
             raise DownloadError("CANCELLED")
-        download = VerifiedDownload(package, path, _identity(stream))
+        target = SignedPackage(package, manifest, signature) if current else None
+        download = VerifiedDownload(package, path, _identity(stream), current, target)
         _save_receipt(download, manifest, signature, key, previous)
         _discard_on_close(stream, False)
     return download

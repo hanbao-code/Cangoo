@@ -920,12 +920,12 @@ class SecurityService:
         except Exception:
             return False
 
-    def get_last_db_path(self, *, strict=False):
+    def get_last_db_path(self, *, strict=False, include_missing=False):
         """获取上次连接的数据库路径。
 
         Returns:
-            str | None: 解密后的数据库路径（已 normpath 且文件存在），
-                        若文件不存在、解密失败或路径无效则返回 None。
+            str | None: 返回规范化的本机路径，默认排除缺失文件。
+                        include_missing 仅供原生层判断原库是否有待恢复副本。
         """
         try:
             lines = self._read_lines(strict=strict)
@@ -940,7 +940,7 @@ class SecurityService:
                             "SECURITY_LAST_PATH_INVALID"
                         )
                     return None
-                if os.path.exists(db_path):
+                if include_missing or os.path.exists(db_path):
                     return db_path
             except Exception as exc:
                 if strict:
@@ -968,17 +968,19 @@ class SecurityService:
         max_count=MAX_RECENT_DB_PATHS,
         *,
         strict=False,
+        include_missing=False,
     ):
         """获取最近使用的数据库路径列表（含最近使用时间戳）。
 
         Args:
             max_count: 最多返回的路径数量，默认 5。
+            include_missing: 包含缺失路径，供原生层核对待恢复项。
 
         Returns:
             list[tuple[str, datetime.datetime | None]]: 每个元素为
                 (数据库路径, 最近使用时间)。时间为 None 表示旧格式
                 记录（无时间信息），调用方可回退到文件修改时间。
-                已过滤掉磁盘上不存在的路径并去重，按最近使用顺序排列。
+                按最近使用顺序去重，默认过滤磁盘上不存在的路径。
         """
         try:
             lines = self._read_lines(strict=strict)
@@ -998,7 +1000,7 @@ class SecurityService:
                         )
                     continue
                 # 词法安全后才允许触碰磁盘。
-                if os.path.exists(path):
+                if include_missing or os.path.exists(path):
                     result.append((path, timestamp))
             return result[:max_count]
         except Exception as exc:

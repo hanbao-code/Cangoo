@@ -23,6 +23,13 @@ import time
 
 STARTUP_REFUSAL_EXIT_CODE = 78
 
+# 仅供当前应用进程设置。新进程仍按普通启动规则先检查自己的环境。
+PRODUCT_RENDERING = (
+    ("QSG_RHI_BACKEND", "d3d11"),
+    ("QT_WIDGETS_RHI", "1"),
+    ("QT_WIDGETS_RHI_BACKEND", "d3d11"),
+)
+
 
 class StartupBlockReason(str, Enum):
     """启动失败的封闭原因；值只允许作为固定诊断码。"""
@@ -493,6 +500,7 @@ __all__ = [
     "DiagnosticEventCode",
     "DiagnosticSnapshot",
     "FixedDiagnosticRecorder",
+    "PRODUCT_RENDERING",
     "RendererTerminationStatus",
     "STARTUP_REFUSAL_EXIT_CODE",
     "StartupBlockReason",

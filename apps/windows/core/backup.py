@@ -276,7 +276,8 @@ def decrypt_backup_v2(
     key = CryptoHelper.derive_key(password, salt)
     try:
         plaintext = CryptoHelper.decrypt_data(encrypted, key)
-    except Exception as exc:
+    except ValueError as exc:
+        # 资源不足、取消及加密组件不可用由上层处理，不能提示用户重输密码。
         raise BackupError("backup authentication failed", kind="auth") from exc
     if len(plaintext.encode("utf-8")) > BACKUP_FILE_MAX_BYTES:
         raise BackupError("backup payload exceeds size limit", kind="size")

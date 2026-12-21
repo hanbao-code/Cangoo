@@ -2,6 +2,23 @@
 
 电脑版与安卓版各有自己的版本号。文件与校验清单见[发行页面](https://github.com/hanbao-code/Cangoo/releases)，操作步骤见[电脑版手册](docs/user_guide_zh.md)和[安卓版手册](docs/android/user_guide_zh.md)。
 
+## Windows 1.2.0
+
+打开密码库、翻页和搜索更快了。从本版起，修改主密码时如果意外退出，再次选择原库时小仓会检查改密进度，需要恢复时会提示如何操作。便携版也支持应用内更新了。
+
+适用于 Windows 10（1809 及以上）和 Windows 11，x64。从 1.1.3 升级时，密码库和备份格式不变，无需重新加密。升级前请记下原库的完整路径，导出加密备份，并在另一份空库中验证。
+
+- 安装版 1.1.3 可在“设置 → 软件更新”中点“下载”。下载完成后选“安装更新…”，核对版本，再点“退出并安装”。
+- 1.1.1、1.1.2 安装版，或只提供“手动下载”的 1.1.3 安装版，请从发行页获取新版安装包，从托盘退出小仓后运行。1.1.0 安装版请先卸载并保留资料，再安装新版。
+- 便携版 1.1.3 及更早版本这次仍需手动下载 ZIP。从托盘退出小仓，把 ZIP 解压到空目录，先不要启动。将旧文件夹改名保留，把新版文件夹放到原路径。不要合并两个目录。
+- 将旧目录里的整个 data 文件夹复制到新版程序旁。旧目录内另存的库和个人文件按原相对位置复制，外部库留在原处。遇到同名文件先停下核对。
+
+升级后只打开新版，按记下的路径选择原库，核对最新记录。“最近使用”的第一项可能是验证备份用的库。若看到空库，请先核对路径，不要写入。
+
+以后在通过检查的内置 NTFS 盘上，便携版可选“退出并更新”。U 盘和移动硬盘继续手动换版。修改主密码取决于密码库的位置，支持符合条件的本机 NTFS 盘，包括可移动盘。其他位置仍可打开和使用原库。
+
+Windows 程序未做代码签名，系统可能提示发布者未知。手动下载时请核对来源及 SHA-256 校验值。
+
 ## Windows 1.1.3
 
 适用于 Windows 10（1809 及以上）和 Windows 11，x64。升级前请制作并核对加密备份。密码库和备份格式不变。
@@ -109,6 +126,23 @@ Windows 1.1.0与Android 1.0.0采用 AGPL-3.0-only，Windows 随包 OpenSSL 另�
 ## English
 
 Windows and Android have separate version numbers. See the [releases page](https://github.com/hanbao-code/Cangoo/releases) for files and checksums, and the [Windows](docs/user_guide_en.md) or [Android](docs/android/user_guide_en.md) guide for instructions.
+
+### Windows 1.2.0
+
+Opening a vault, turning pages and searching are faster. If a master password change is interrupted in this version, select the original vault again for recovery instructions. The portable edition now supports in-app updates.
+
+For x64 Windows 10 version 1809 or later and Windows 11. Moving from 1.1.3 keeps the same vault and backup formats. No re-encryption is needed. Before updating, note the full path of each vault, export an encrypted backup and verify it in a separate empty vault.
+
+- In the installed edition of 1.1.3, select Download in Settings → Software updates. Once the installer is ready, select Install update…, check the version, then select Exit and install.
+- For installed versions 1.1.1 and 1.1.2, or if 1.1.3 only offers Manual download, get the installer from the release page, exit Cangoo from the tray and run the installer. For installed version 1.1.0, uninstall it with data cleanup unchecked before installing this release.
+- Portable 1.1.3 or earlier still requires a manual ZIP update this time. Exit Cangoo from the system tray. Extract the ZIP into an empty folder without launching it. Rename the old folder to keep it intact, then put the new folder at the original path. Do not merge the folders.
+- Copy the entire data folder from the old copy next to the new executable. Copy other vaults and personal files from the old folder to the same relative locations. Leave vaults outside the folder where they are. Stop if names conflict.
+
+Open only the new copy. Use the paths you noted to select the original vaults and check the latest entries. The most recent vault may be the one used to test your backup. If a vault looks empty, check its path before making any changes.
+
+Future portable updates offer Exit and update on eligible internal NTFS drives. Update manually on USB drives and external disks. Master password changes depend on the vault location and work on eligible local NTFS drives, including removable ones. You can still open and use vaults elsewhere.
+
+Windows binaries are not code-signed. Windows may show an unknown publisher warning. For manual downloads, check the source and SHA-256 checksums.
 
 ### Windows 1.1.3
 

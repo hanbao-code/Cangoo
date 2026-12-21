@@ -5,8 +5,8 @@
 const PDM_IS_M4_ISOLATED =
   document.documentElement.dataset.pdmLaunchMode === 'm4-isolated';
 
-function updateLabels(){
-  return state.lang==='en' ? {
+function updateLabels(kind){
+  const common=state.lang==='en' ? {
     title:'Software updates',automatic:'Check at startup',automaticHint:'Check automatically at startup after the interval. You can check manually anytime.',
     interval:'Check interval',intervalHint:'Elapsed days before the next startup check.',days:'days',check:'Check now',checking:'Checking…',
     idle:'Not checked yet',loading:'Reading update settings…',available:'Update available',latest:'You are up to date',ahead:'Your version is newer than the latest public stable release',none:'No public stable release',failed:'Could not finish checking',
@@ -75,6 +75,43 @@ function updateLabels(){
     INVALID_RESPONSE:'发行信息未能通过校验。',RATE_LIMITED:'查询过于频繁，请稍后重试。',CANCELLED:'检查已取消。',
     requestFailed:'操作未完成，请重试。',openFailed:'未能打开发行页，请重试。',demoOpen:'演示：正式应用会在浏览器中打开已核验的发行页。',
   };
+  if(kind!=='PORTABLE') return common;
+  const portable=state.lang==='en' ? {
+    autoDownloadHint:'Use unmetered networks only. You decide when to update.',
+    meteredHint:'Use metered or unmetered networks. You decide when to update.',
+    install:'Prepare update…',removePackage:'Delete ZIP',ready:'Portable ZIP downloaded',updated:'Portable copy updated',
+    retryRecovery:'Retry',
+    inspect:'Checking the saved ZIP…',remove:'Deleting the ZIP…',installer:'Portable ZIP',
+    prepare:'Checking the portable update…',verify:'Verifying the ZIP…',recheck:'Rechecking the portable update…',
+    downloaded:'Portable ZIP ready',saveWork:'Save your changes and back up important data before updating.',
+    saveFirst:'Finish editing and close the editor before updating.',busy:'Finish the current operation before updating.',
+    manualOnly:'Use Manual download here. Updating in place requires a writable folder on an internal drive.',
+    packageErrors:{
+      UNAVAILABLE:'No compatible portable ZIP is available. Check again later.',
+      INVALID:'Could not verify the files or signature. Keep the original folder and extract a trusted ZIP to a new folder.',
+      EXPIRED:'The ZIP has expired. Download it again.',INSTALL:'Could not start the portable update. Please retry.',
+      RECOVERY:'Recovery needed. Close Cangoo and open Cangoo-Recovery.exe in the .cangoo-portable-update folder of this portable copy.',
+    },
+    demoInstall:'Preview only. The app will update this portable copy after you confirm.',
+  } : {
+    autoDownloadHint:'仅在非计费网络下载，更新时间由你决定。',
+    meteredHint:'允许在计费和非计费网络下载，更新时间由你决定。',
+    install:'准备更新…',removePackage:'删除 ZIP',ready:'便携版 ZIP 已下载',updated:'便携版已更新',
+    retryRecovery:'重试',
+    inspect:'正在检查已下载的 ZIP…',remove:'正在删除 ZIP…',installer:'便携版 ZIP',
+    prepare:'正在核对便携版更新…',verify:'正在校验 ZIP…',recheck:'正在复核便携版更新…',
+    downloaded:'便携版 ZIP 已就绪',saveWork:'更新前请保存修改并备份重要资料。',
+    saveFirst:'请先处理未保存的修改并关闭编辑窗口。',busy:'请先完成当前操作，再更新便携版。',
+    manualOnly:'此位置请手动下载。原地更新需要电脑内置盘上的可写文件夹。',
+    packageErrors:{
+      UNAVAILABLE:'暂时没有适用的便携版 ZIP，请稍后重新检查。',
+      INVALID:'无法核对文件或签名。请保留原目录，手动下载可信的 ZIP 并解压到新文件夹。',
+      EXPIRED:'ZIP 已过期，请重新下载。',INSTALL:'未能启动便携版更新，请重试。',
+      RECOVERY:'上次更新需要恢复。请关闭小仓，打开便携目录下 .cangoo-portable-update 文件夹中的 Cangoo-Recovery.exe。',
+    },
+    demoInstall:'仅供演示。正式应用会在你确认后更新这份便携版。',
+  };
+  return {...common,...portable,packageErrors:{...common.packageErrors,...portable.packageErrors}};
 }
 
 function updateDate(value){
@@ -168,10 +205,10 @@ function updateSize(bytes){
   return (bytes/1048576).toFixed(1)+' MiB';
 }
 
-function renderUpdatePackage(panel,update,copy,setText){
+function renderUpdatePackage(panel,update,copy,setText,manualOnly){
   const section=panel.querySelector('[data-update-package]');
   const status=update?.packageStatus;
-  const visible=Boolean(update?.canDownload&&update.available);
+  const visible=Boolean((update?.canDownload||manualOnly)&&update.available);
   section.hidden=!visible;
   if(!visible) return;
   const size=update.packageTotal,received=update.packageReceived;
@@ -182,8 +219,8 @@ function renderUpdatePackage(panel,update,copy,setText){
     DOWNLOADING:copy.downloading,VERIFYING:copy.verify,READY:copy.saveWork,RECHECKING:copy.recheck,
     CONFIRMING:copy.confirming,CANCELLED:copy.cancelled,
   }[status]||'';
-  setText(section.querySelector('[data-package-phase]'),message);
-  setText(section.querySelector('[data-package-size]'),size>0
+  setText(section.querySelector('[data-package-phase]'),manualOnly?copy.manualOnly:message);
+  setText(section.querySelector('[data-package-size]'),size>0&&!manualOnly
     ? (loading?`${updateSize(received)} / ${updateSize(size)}`:`${copy.installer} · ${updateSize(size)}`):'');
   const progress=section.querySelector('progress');
   progress.hidden=!loading||!size;
@@ -195,19 +232,22 @@ function renderUpdatePackage(panel,update,copy,setText){
     progress.value=received;
   }
   const feedback=section.querySelector('[data-package-feedback]');
-  setText(feedback,['READY','FAILED'].includes(status)?copy.packageErrors[update.packageError]||'':'');
+  setText(feedback,['READY','FAILED'].includes(status)||update.packageError==='RECOVERY'
+    ?copy.packageErrors[update.packageError]||'':'');
   const buttons=section.querySelector('[data-package-actions]');
   if(status!=='READY'||section.dataset.releaseTag!==update.releaseTag) buttons.hidden=false;
   section.dataset.releaseTag=update.releaseTag;
   const show=(action,allowed,text)=>{
     const button=buttons.querySelector(`[data-update-action="${action}"]`);
-    button.hidden=!allowed;
+    button.hidden=manualOnly||!allowed;
     if(text) setText(button,text);
   };
-  show('download',['IDLE','WAITING_NETWORK','FAILED','CANCELLED'].includes(status),status==='FAILED'?copy.retry:copy.download);
+  show('download',['IDLE','WAITING_NETWORK','FAILED','CANCELLED'].includes(status),
+    update.packageError==='RECOVERY'?copy.retryRecovery:status==='FAILED'?copy.retry:copy.download);
   show('allow-once',status==='CONFIRM_METERED');
-  show('cancel-download',['PREPARING','DOWNLOADING','VERIFYING','CONFIRM_METERED'].includes(status),
-    status==='CONFIRM_METERED'?copy.cancel:copy.cancelDownload);
+  const preparing=update.packageKind==='PORTABLE'&&['RECHECKING','CONFIRMING'].includes(status);
+  show('cancel-download',preparing||['PREPARING','DOWNLOADING','VERIFYING','CONFIRM_METERED'].includes(status),
+    status==='CONFIRM_METERED'||preparing?copy.cancel:copy.cancelDownload);
   show('install',status==='READY');
   show('remove-package',status==='READY');
   show('later',status==='READY');
@@ -222,10 +262,11 @@ function deferUpdate(button){
 }
 
 function renderUpdateSurfaces(update,options={}){
-  const copy=updateLabels(),pending=options.pending||new Set();
+  const copy=updateLabels(update?.packageKind),pending=options.pending||new Set();
   const ready=Boolean(options.ready),available=Boolean(update?.available);
   const checking=pending.has('check');
   const phase=update?.packageStatus;
+  const manualOnly=update?.packageKind==='PORTABLE'&&!update.canDownload&&phase==='IDLE'&&update.settingsReady;
   const active=['INSPECTING','PREPARING','CONFIRM_METERED','DOWNLOADING','VERIFYING','RECHECKING','CONFIRMING','REMOVING'].includes(phase);
   const prepared=available&&phase==='READY';
   const previousFocus=document.activeElement;
@@ -259,7 +300,9 @@ function renderUpdateSurfaces(update,options={}){
     setText(panel.querySelector('[data-update-meta]'),meta.join('\n'));
     const failure=options.error||(update?.error!=='NONE'?update?.error:'');
     const storageFailure=update?.packageError==='SETTINGS'&&(!update.canDownload||!available||!['FAILED','READY'].includes(phase));
-    setText(panel.querySelector('[data-update-feedback]'),copy[failure]||(storageFailure?copy.packageErrors.SETTINGS:''));
+    const recovery=update?.packageError==='RECOVERY'&&(!available||!update.canDownload&&!manualOnly);
+    setText(panel.querySelector('[data-update-feedback]'),recovery?copy.packageErrors.RECOVERY:
+      copy[failure]||(storageFailure?copy.packageErrors.SETTINGS:''));
     const interval=panel.querySelector('[data-update-days]');
     if(interval){
       const days=String(update?.intervalDays||1);
@@ -288,9 +331,9 @@ function renderUpdateSurfaces(update,options={}){
       setSwitch('auto-download','autoDownload',update?.autoDownload,!update?.enabled,!update?.canDownload);
       setSwitch('allow-metered','allowMetered',update?.allowMetered,!update?.enabled||!update?.autoDownload,!update?.canDownload);
     }
-    renderUpdatePackage(panel,update,copy,setText);
+    renderUpdatePackage(panel,update,copy,setText,manualOnly);
     const manual=panel.querySelector('[data-update-action="open"]');
-    const group=panel.querySelector(update?.canDownload?'[data-package-actions]':'[data-update-reminders]');
+    const group=panel.querySelector(update?.canDownload||manualOnly?'[data-package-actions]':'[data-update-reminders]');
     if(manual.parentElement!==group) group.append(manual);
     const release=panel.querySelector('.update-release');
     const releaseTag=available?update.releaseTag:'';
@@ -344,13 +387,18 @@ const demoUpdateState={
   revision:0,currentVersion:'',settingsReady:true,enabled:true,intervalDays:1,lastAttemptMs:0,
   status:'IDLE',available:false,releaseVersion:'',releaseTag:'',publishedAt:'',releaseNotes:'',
   resultAtMs:0,error:'NONE',reminder:'NORMAL',remindAfterMs:0,autoNotice:false,
-  canDownload:true,autoDownload:false,allowMetered:false,packageStatus:'IDLE',
+  packageKind:'INSTALLER',canDownload:true,autoDownload:false,allowMetered:false,packageStatus:'IDLE',
   packageError:'NONE',packageTotal:0,packageReceived:0,
 };
 let demoDownloadTimer=0,demoAutomaticDownload=false;
 let demoUpdateError='';
 
 // 原型只推进公开示例的字节计数，不创建文件，也没有网络和安装能力。
+function demoNextRelease(){
+  const [major,minor,patch]=window.PDM_HELP_CONTENT.version.split('.');
+  const releaseVersion=`${major}.${minor}.${Number(patch)+1}`;
+  return {releaseVersion,releaseTag:'windows-v'+releaseVersion};
+}
 function stopDemoDownload(){
   clearInterval(demoDownloadTimer);
   demoDownloadTimer=0;
@@ -424,10 +472,10 @@ document.addEventListener('click',event=>{
   if(action==='allow-metered') demoUpdateState.allowMetered=!demoUpdateState.allowMetered;
   if(action==='check'){
     Object.assign(demoUpdateState,{status:'UPDATE_AVAILABLE',lastAttemptMs:Date.now(),available:true,
-      releaseVersion:'1.2.0',releaseTag:'windows-v1.2.0',publishedAt:'2026-10-19T00:00:00Z',
+      ...demoNextRelease(),publishedAt:'2026-10-19T00:00:00Z',
       releaseNotes:state.lang==='en'?'Public demo release notes.\nImproved comparison and import workflow.':'公开演示版本说明。\n改善差异比较与导入操作体验。',
-      resultAtMs:Date.now(),error:'NONE',packageTotal:131072000});
-    if(demoUpdateState.enabled&&demoUpdateState.autoDownload&&demoUpdateState.reminder==='NORMAL'&&
+      resultAtMs:Date.now(),error:'NONE',packageTotal:demoUpdateState.packageKind==='PORTABLE'?187695104:131072000});
+    if(demoUpdateState.canDownload&&demoUpdateState.enabled&&demoUpdateState.autoDownload&&demoUpdateState.reminder==='NORMAL'&&
        demoUpdateState.packageStatus==='IDLE') startDemoDownload(true);
   }
   if(action==='snooze') Object.assign(demoUpdateState,{reminder:'SNOOZED',remindAfterMs:Date.now()+7*86400000,autoNotice:false});
@@ -440,7 +488,7 @@ document.addEventListener('click',event=>{
   if(action==='download'||action==='allow-once') startDemoDownload(false);
   if(action==='cancel-download'||action==='remove-package') stopDemoDownload();
   if(action==='later') deferUpdate(button);
-  if(action==='install') showToast(updateLabels().demoInstall,'info');
+  if(action==='install') showToast(updateLabels(demoUpdateState.packageKind).demoInstall,'info');
   if(action==='open') showToast(updateLabels().demoOpen,'info');
   window.renderUpdates();
 });
@@ -6813,8 +6861,12 @@ const visualFixtureState = visualFixtureParams.get('visual-state') || visualFixt
 if(document.body.classList.contains('design-host')&&['updates-idle','updates-checking','updates-available','updates-empty-notes','updates-current','updates-ahead','updates-none','updates-failed'].includes(visualFixtureState)){
   const fixtureStatus={'updates-idle':'IDLE','updates-checking':'CHECKING','updates-available':'UPDATE_AVAILABLE','updates-empty-notes':'UPDATE_AVAILABLE','updates-current':'UP_TO_DATE','updates-ahead':'UP_TO_DATE','updates-none':'NO_RELEASE','updates-failed':'FAILED'}[visualFixtureState];
   const available=['UPDATE_AVAILABLE','FAILED'].includes(fixtureStatus);
+  const release=available?demoNextRelease():{
+    releaseVersion:visualFixtureState==='updates-ahead'?'0.9.0':fixtureStatus==='UP_TO_DATE'?window.PDM_HELP_CONTENT.version:'',
+    releaseTag:'',
+  };
   Object.assign(demoUpdateState,{status:fixtureStatus,available,lastAttemptMs:fixtureStatus==='IDLE'?0:1792368000000,
-    releaseVersion:available?'1.2.0':visualFixtureState==='updates-ahead'?'0.9.0':fixtureStatus==='UP_TO_DATE'?window.PDM_HELP_CONTENT.version:'',releaseTag:available?'windows-v1.2.0':'',publishedAt:available?'2026-10-19T00:00:00Z':'',
+    ...release,publishedAt:available?'2026-10-19T00:00:00Z':'',
     releaseNotes:available&&visualFixtureState!=='updates-empty-notes'?'公开演示版本说明。\n改善差异比较与导入操作体验。':'',resultAtMs:available?1792368000000:0,error:fixtureStatus==='FAILED'?'TIMEOUT':'NONE'});
   navigateTo('settings');
   document.getElementById('settings-group-updates').scrollIntoView({block:'start'});

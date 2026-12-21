@@ -17,14 +17,16 @@
 
 | 平台 | 版本 | 系统要求 | 安装方式 |
 |---|---|---|---|
-| Windows | [1.1.3](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.1.3) | Windows 10（1809及以上）或 Windows 11，x64 | 运行安装包，或完整解压便携包后运行 |
+| Windows | [1.2.0](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.2.0) | Windows 10（1809及以上）或 Windows 11，x64 | 首次使用可运行安装包或解压便携包。升级请看下方说明 |
 | Android | [1.0.3](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.3) | Android 10及以上，arm64 | 下载并安装 APK |
 
-**从旧版升级，请先做一次加密备份，再手动安装本版。** 安卓请直接安装 APK，保留原应用。以后有新版时，Windows 安装版和安卓版可在小仓内点“下载”。自动下载默认关闭，每次安装都要由你确认。便携版仍需手动下载 ZIP 并保留原有资料。
+**升级前请先记下原库路径，制作并核对加密备份。** Windows 1.1.2 及更早的安装版、Android 1.0.2 及更早版本需要手动安装。安卓请直接覆盖安装 APK，保留原应用。从 Windows 1.1.3 安装版和 Android 1.0.3 起，可在小仓内下载后续版本。自动下载默认关闭，每次安装都要由你确认。
+
+**Windows 便携版从 1.1.3 或更早版本升级时，请先手动换版一次。** 从托盘退出，保留旧目录。将官方 ZIP 解压到空目录，先别启动。按[便携版升级步骤](docs/user_guide_zh.md#安装迁移与卸载)将新版放回原路径，复制整个 data 文件夹和另存的库。用新版按原路径打开原库，核对最新记录。最近使用的库可能是验证备份用的副本。以后在符合条件的内置 NTFS 盘上可点“退出并更新”，外接盘等位置继续手动换版。
 
 文件及 SHA-256 校验清单见[发行页面](https://github.com/hanbao-code/Cangoo/releases)。Windows 文件未使用代码签名，系统可能提示发行者未知；请核对来源和校验值。
 
-从旧 MSI 安装版升级时，请先备份并保留资料卸载旧版，再安装新版，详见[电脑版手册](docs/user_guide_zh.md#安装迁移与卸载)。移动便携版时保留整个目录，以及另存的密码库。
+从 1.1.0 旧 MSI 安装版升级时，请先备份并保留资料卸载旧版，再安装新版，详见[电脑版手册](docs/user_guide_zh.md#安装迁移与卸载)。移动便携版时保留整个目录，以及另存的密码库。
 
 设备传输需要 Windows 1.1.1、Android 1.0.1 或更新的兼容版本。使用旧版接收自定义选择时，范围文字可能沿用旧名称，实际只包含发送端选中的记录。
 
@@ -59,14 +61,16 @@ Cangoo is a local password manager for Windows and Android, with encrypted notes
 
 | Platform | Version | Requirements | Installation |
 |---|---|---|---|
-| Windows | [1.1.3](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.1.3) | Windows 10 version 1809 or later, or Windows 11; x64 | Run the installer, or fully extract and run the portable edition |
+| Windows | [1.2.0](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.2.0) | Windows 10 version 1809 or later, or Windows 11; x64 | For a new installation, run setup or extract the portable ZIP. For updates, see below. |
 | Android | [1.0.3](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.3) | Android 10 or later; arm64 | Download and install the APK |
 
-**Upgrading from an older version? Make an encrypted backup and install this release manually.** On Android, install the APK over the existing app. For future releases, select Download in the installed Windows edition or the Android app. Automatic downloads are off by default. Every installation requires your confirmation. For the portable edition, download the ZIP manually and keep your existing data.
+**Note your vault paths, then create and verify an encrypted backup before updating.** The installed edition of Windows 1.1.2 or earlier and Android 1.0.2 or earlier require a manual update. On Android, install the APK over the existing app. Starting with Windows 1.1.3 (installed edition) and Android 1.0.3, you can download future updates in Cangoo. Automatic downloads are off by default. Every installation requires your confirmation.
+
+**For Windows portable 1.1.3 or earlier, update manually once.** Exit Cangoo from the tray and keep the old folder. Extract the official ZIP into an empty folder without launching it. Follow the [portable update steps](docs/user_guide_en.md#install-migrate-and-uninstall) to put the new copy at the original path and copy the entire data folder and any separate vaults. In the new copy, select your original vault by path and check its latest entries. The most recent vault may be the one used to test your backup. Future updates offer Exit and update on eligible internal NTFS drives. Keep updating manually on external drives.
 
 Files and SHA-256 checksums are on the [releases page](https://github.com/hanbao-code/Cangoo/releases). Windows files are not code-signed and may trigger an unknown-publisher warning. Check the source and checksum before installation.
 
-When upgrading from the previous MSI installer, back up and uninstall it with data cleanup unchecked, then install the new version. See the [Windows guide](docs/user_guide_en.md#install-migrate-and-uninstall). When moving the portable edition, keep the entire folder and any vaults stored elsewhere.
+When upgrading from the 1.1.0 MSI installation, back up and uninstall it with data cleanup unchecked, then install the new version. See the [Windows guide](docs/user_guide_en.md#install-migrate-and-uninstall). When moving the portable edition, keep the entire folder and any vaults stored elsewhere.
 
 Device transfer requires Windows 1.1.1, Android 1.0.1 or later compatible versions. An older receiver may show its original scope label for a custom selection, but receives only the selected records.
 

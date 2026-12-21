@@ -28,6 +28,9 @@ HOOK_ENV = "CANGOO_ACCEPTANCE_RUNTIME_HOOK"
 IDENTITY_HOOK = "cangoo_inno_identity"
 IDENTITY_ENV = "CANGOO_INNO_IDENTITY_HOOK"
 UPDATE_HELPER = "cangoo_update.exe"
+PORTABLE_HELPER = "cangoo_portable.exe"
+PORTABLE_UNITS = ("portable_io", "portable_volume", "portable_proof", "portable_transaction",
+                  "portable_progress", "portable_handoff")
 INNO_SOURCE = ROOT / "packaging/windows"
 NATIVE_SOURCE = ROOT / "packaging/windows/native"
 
@@ -93,19 +96,25 @@ tempfile.tempdir = str(_root / "temp")
     return hook
 
 
-def identity_source(identity: dict, version: str, helper_digest: str) -> str:
+def identity_source(identity: dict, version: str, helper_digest: str, portable_digest: str | None = None) -> str:
     """编译进主程序的安装身份和执行文件摘要，运行时不接受配置覆盖。"""
     value = (identity["app_id"], version, helper_digest, identity.get("root", ""))
     official = identity == acceptance_configuration(None)
-    return (f"import sys\nsys._cangoo_inno_identity = {value!r}\n"
-            f"sys._cangoo_official_updates = {official!r}\n")
+    result = (f"import sys\nsys._cangoo_inno_identity = {value!r}\n"
+              f"sys._cangoo_official_updates = {official!r}\n")
+    # 保留旧版冻结身份的精确核对。新构建必须绑定两个助手。
+    if portable_digest is not None:
+        if not re.fullmatch("[0-9a-f]{64}", portable_digest):
+            raise ValueError("便携助手摘要格式错误")
+        result += f"sys._cangoo_portable_helper = {portable_digest!r}\n"
+    return result
 
 
-def verify_identity_hook(archive, identity: dict, version: str, digest: str) -> None:
+def verify_identity_hook(archive, identity: dict, version: str, digest: str, portable_digest=None) -> None:
     if IDENTITY_HOOK not in archive.toc or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("主程序缺少更新身份")
     code = marshal.loads(archive.extract(IDENTITY_HOOK))
-    expected = compile(identity_source(identity, version, digest), code.co_filename,
+    expected = compile(identity_source(identity, version, digest, portable_digest), code.co_filename,
                        "exec", dont_inherit=True, optimize=0)
     if code != expected:
         raise ValueError("主程序的更新身份与安装包不一致")
@@ -149,6 +158,9 @@ def installer_source_paths() -> tuple[Path, ...]:
     names.update("packaging/windows/native/" + name for name in (
         "inno_support.cpp", "inno_support.h", "install_location.cpp", "install_location.h",
         "user_data_cleanup.cpp", "user_data_cleanup.h", "user_identity.h", "update_handoff.cpp", "LICENSE"))
+    names.update("packaging/windows/native/" + unit + suffix
+                 for unit in PORTABLE_UNITS for suffix in (".h", ".cpp")
+                 if suffix == ".cpp" or unit != "portable_handoff")
     return tuple(sorted(Path(name) for name in names))
 
 
@@ -257,10 +269,33 @@ def build(output: Path, iscc: Path, compiler: Path, *, acceptance_root: Path | N
              "/FI" + str(config_path), str(NATIVE_SOURCE / "update_handoff.cpp"),
              "/Fo" + str(output / "obj") + "/", "/Fe" + str(helper), "/link", "/SUBSYSTEM:WINDOWS",
              "shell32.lib", "ole32.lib", "uuid.lib", "advapi32.lib", "user32.lib", "bcrypt.lib"], "update_helper")
+    from desktop.application.update_key import UPDATE_PUBLIC_KEY
+    from Crypto.PublicKey import RSA
+
+    key = RSA.import_key(UPDATE_PUBLIC_KEY)
+    if key.has_private() or key.size_in_bits() != 4096 or key.e != 65537 or key.export_key(format="DER") != UPDATE_PUBLIC_KEY:
+        raise ValueError("更新信任根不符")
+    portable = output / PORTABLE_HELPER
+    header = output / "portable_config.h"
+    header.write_text(config + "static constexpr unsigned char CangooUpdatePublicKey[] = {"
+                      + ",".join(map(str, UPDATE_PUBLIC_KEY)) + "};\n", encoding="utf-8", newline="\n")
+    rc = shutil.which("rc.exe")
+    if not rc:
+        raise ValueError("Windows SDK 缺少资源编译器")
+    resource = output / "portable.rc"
+    resource.write_text('1 ICON "resources/icons/cangoo/app.ico"\n', encoding="ascii", newline="\n")
+    icon = output / "portable.res"
+    execute([rc, "/nologo", "/fo" + str(icon), str(resource)], "portable_icon")
+    execute([str(compiler), "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/utf-8", "/MT", "/O2",
+             "/DUNICODE", "/D_UNICODE", "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN", "/D_WIN32_WINNT=0x0a00",
+             "/FI" + str(header), *(str(NATIVE_SOURCE / (unit + ".cpp")) for unit in PORTABLE_UNITS),
+             "/Fo" + str(output / "obj") + "/", "/Fe" + str(portable), "/link", "/SUBSYSTEM:WINDOWS", str(icon),
+             "shell32.lib", "ole32.lib", "uuid.lib", "advapi32.lib", "user32.lib", "bcrypt.lib", "crypt32.lib",
+             "wtsapi32.lib", "gdi32.lib", "dwmapi.lib", "setupapi.lib", "cfgmgr32.lib"], "portable_helper")
     digest = sha256(helper)
     identity_hook = output / "hooks" / (IDENTITY_HOOK + ".py")
     identity_hook.parent.mkdir(exist_ok=True)
-    identity_hook.write_text(identity_source(identity, version, digest), encoding="utf-8", newline="\n")
+    identity_hook.write_text(identity_source(identity, version, digest, sha256(portable)), encoding="utf-8", newline="\n")
     env[IDENTITY_ENV] = str(identity_hook)
     execute([sys.executable, "-B", "-m", "PyInstaller", "--distpath", str(output / "dist"),
              "--workpath", str(output / "work"), "packaging/windows/cangoo.spec"], "freeze")
@@ -269,7 +304,10 @@ def build(output: Path, iscc: Path, compiler: Path, *, acceptance_root: Path | N
     from PyInstaller.archive.readers import CArchiveReader
     staged_helper = payload / "_internal" / UPDATE_HELPER
     shutil.copy2(helper, staged_helper)
-    verify_identity_hook(CArchiveReader(str(payload / "Cangoo.exe")), identity, version, sha256(staged_helper))
+    staged_portable = payload / "_internal" / PORTABLE_HELPER
+    shutil.copy2(portable, staged_portable)
+    verify_identity_hook(CArchiveReader(str(payload / "Cangoo.exe")), identity, version,
+                         sha256(staged_helper), sha256(staged_portable))
     support = output / "cangoo_inno_support.dll"
     execute([str(compiler), "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/utf-8", "/MT", "/LD",
              "/DUNICODE", "/D_UNICODE", "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN", "/D_WIN32_WINNT=0x0a00",

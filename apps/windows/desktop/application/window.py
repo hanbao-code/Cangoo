@@ -1337,6 +1337,11 @@ class ProductWindow(HostWindow):
             or self.renderer_curtain.isVisible()
         ):
             return False
+        if runtime.active_session_epoch == 0 and runtime.adapter.take_key_review_request():
+            # 与用户手动选取同一路径走相同的 C02 入口，脚本不接收原生工作文件信息。
+            self.web.page.runJavaScript(
+                "Boolean(window.pdmM4 && window.pdmM4.reviewPendingChangeKey())",
+            )
         if not runtime.take_change_key_success_toast(page_epoch):
             return False
         self.web.page.runJavaScript(

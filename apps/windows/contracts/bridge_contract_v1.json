@@ -101,7 +101,7 @@
   "truth_sources": [
     {
       "path": "tests/reference/frontend/scope_matrix.json",
-      "sha256": "d1fa7504d852bd41dde4383fb959996eaf904776dda46fe2746b79fc4448a117"
+      "sha256": "44ed26a02cc58b840fd332bd23fafba3232c7dd0818c17ebcc2856362fd803ae"
     },
     {
       "path": "../../docs/product/product_brief.md",
@@ -109,11 +109,11 @@
     },
     {
       "path": "../../docs/product/user_scenarios.md",
-      "sha256": "c2cd5275d50b6166920cf426f2f5f03267bfb7158a3566447ad879c09f158b03"
+      "sha256": "35d0446f895866043d43eda927aa9cbf85f5f85f1c26558d264ee0475dc6659d"
     },
     {
       "path": "../../docs/decisions/product_decisions.md",
-      "sha256": "8cc1a1f53aa2a234b18a6e9b8364a4329843716fbf488d2691b23421189cb64d"
+      "sha256": "f20f4968117cb5b71466dbb0404751aa5c38686ad65e3f91bff6675c7df27acd"
     },
     {
       "path": "../../docs/platforms/windows/webengine_security.md",
@@ -121,7 +121,7 @@
     },
     {
       "path": "../../docs/platforms/windows/quality.md",
-      "sha256": "4cb4fb7fd090a83cd7e134b57b768c2526739b7d0706391a195d4dd31aa5d065"
+      "sha256": "73bfe8852df768b882372651cf1fc72907b94270e0d0e338d0b0ffffdcc93fc5"
     }
   ],
   "adjudications": [
@@ -1229,6 +1229,7 @@
       "values": [
         "NONE",
         "OPEN_EXISTING",
+        "RECOVERY_OPEN",
         "CREATE_NEW",
         "BACKUP_SOURCE",
         "BACKUP_DESTINATION"
@@ -1694,7 +1695,16 @@
         "METERED",
         "EXPIRED",
         "SETTINGS",
-        "INSTALL"
+        "INSTALL",
+        "RECOVERY"
+      ]
+    },
+    "UpdatePackageKind": {
+      "kind": "enum",
+      "values": [
+        "INSTALLER",
+        "PORTABLE",
+        "MANUAL"
       ]
     },
     "UpdatePackageBytes": {
@@ -1814,6 +1824,11 @@
         {
           "name": "packageError",
           "type": "UpdatePackageError",
+          "required": true
+        },
+        {
+          "name": "packageKind",
+          "type": "UpdatePackageKind",
           "required": true
         },
         {
@@ -4142,7 +4157,8 @@
           "1.1",
           "1.4",
           "6.1",
-          "6.2"
+          "6.2",
+          "8.4"
         ],
         "flows": [
           "U1.1",
@@ -4191,14 +4207,15 @@
       "truth": {
         "scenarios": [
           "1.2",
-          "1.3"
+          "1.3",
+          "8.4"
         ],
         "flows": [
           "U1.1",
           "U2.1"
         ]
       },
-      "notes": "A nonempty bounded candidate is canonicalized and resolved under native allowed-root and retained-existing-path policy; empty invokes one fixed native chooser. Candidate text grants no file access. The ticket expires after 300000 ms. It is consumed by success or a terminal target/lock failure; only AUTH_FAILED_RETRY_2 or AUTH_FAILED_RETRY_1 may continue the same page-bound target within the original TTL."
+      "notes": "A nonempty bounded candidate is canonicalized and resolved under native allowed-root and retained-existing-path policy; empty invokes one fixed native chooser. Candidate text grants no file access. The ticket expires after 300000 ms. It is consumed by success or a terminal target/lock failure; only AUTH_FAILED_RETRY_2 or AUTH_FAILED_RETRY_1 may continue the same page-bound target within the original TTL. Interrupted changes use native review. RECOVERY_OPEN selects only an existing vault, requires a fresh password and never opens the working files."
     },
     {
       "id": "C03",
@@ -4236,14 +4253,15 @@
       "truth": {
         "scenarios": [
           "1.4",
-          "1.5"
+          "1.5",
+          "8.4"
         ],
         "flows": [
           "U2.1",
           "U7.1"
         ]
       },
-      "notes": "The renderer cannot convert a path string into a ticket. Selecting a recent item still does not connect."
+      "notes": "The renderer cannot convert a path string into a ticket. Selecting a recent item still does not connect. Interrupted changes use native review. RECOVERY_OPEN selects only an existing vault, requires a fresh password and never opens the working files."
     },
     {
       "id": "C04",
@@ -4297,7 +4315,8 @@
           "1.2",
           "1.3",
           "1.5",
-          "8.1"
+          "8.1",
+          "8.4"
         ],
         "flows": [
           "U1.1",
@@ -6856,7 +6875,8 @@
         "after the core re-encryption operation begins, every backend/database failure is normalized to CHANGE_KEY_FAILED_UNCHANGED, CHANGE_KEY_FAILED_RESTORED, or CHANGE_KEY_RECOVERY_FAILED according to the verified final database state; DATABASE_IO_FAILED or INTERNAL_FAILURE may only describe a pre-operation request-boundary failure",
         "after the commit boundary cancellation is TOO_LATE",
         "success alone uses change_key_success, revokes the session, force-clears native sensitive state, and requires the new password to reconnect",
-        "S01 uses distinct CHANGE_KEY_SUCCESS, CHANGE_KEY_RESTORED, and CHANGE_KEY_RECOVERY_FAILED reasons so no failed branch can masquerade as success"
+        "S01 uses distinct CHANGE_KEY_SUCCESS, CHANGE_KEY_RESTORED, and CHANGE_KEY_RECOVERY_FAILED reasons so no failed branch can masquerade as success",
+        "Only the protected candidate is re-encrypted. Authorization precedes publication, or removal of the candidate file password for an empty target. Native cleanup warnings do not undo a verified change."
       ]
     },
     {
@@ -9539,7 +9559,7 @@
       "result": "UpdateState",
       "writes": "CONFIG",
       "lifecycle": "page_setting_write",
-      "notes": "只保存本机自动下载和计费网络选择。启动检查关闭时暂停自动下载，设置回读失败不得扩大流量授权。"
+      "notes": "只保存本机自动下载和计费网络选择。便携版由原生层绑定本机当前副本。启动检查关闭时暂停自动下载，设置回读失败不得扩大流量授权。"
     },
     {
       "id": "C92",
@@ -9588,7 +9608,7 @@
       "result": "UpdateState",
       "writes": "FIXED_UPDATE_PACKAGE",
       "lifecycle": "page_native_action",
-      "notes": "只向原生层提交当前版本的下载、仅本次流量许可、取消、移除或安装确认请求。INSTALL 只能请求显示原生确认，网页不得提供路径、地址、命令或安装同意。"
+      "notes": "只提交当前版本的下载、仅本次流量许可、取消、移除或安装确认请求。INSTALL 只能请求显示原生确认。包型由原生层决定，网页不得提供路径、地址、命令或安装同意。"
     }
   ],
   "signals": [

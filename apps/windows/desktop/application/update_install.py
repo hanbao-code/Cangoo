@@ -1,4 +1,4 @@
-"""仅正式 Inno 实例可以把用户刚授权的更新交给一次性原生助手。"""
+"""正式安装版与便携版分别核对身份，只有安全退出完成后才能交接。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 
+from desktop.host.diagnostics import PRODUCT_RENDERING
 from desktop.runtime_paths import (
     DeploymentMode, ProductRuntimePaths, RuntimePaths, _known_folder, _windows_directory,
     database_candidate_syntax_is_safe,
@@ -24,6 +25,7 @@ from .update_manifest import WINDOWS_APP_ID, version_parts
 
 if TYPE_CHECKING:
     from .update_download import VerifiedDownload
+    from .portable_install import PreparedPortable
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,8 @@ class Installation:
     scope: str
     directory: Path
     version: str
+    cache_root: Path | None = None
+    identity: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,7 @@ class InstallRequest:
     installation: Installation
     download: VerifiedDownload
     language: str = "zh"
+    prepared: PreparedPortable | None = None
 
 
 def _regular(path: Path, *, directory: bool = False) -> None:
@@ -114,14 +119,37 @@ def _registered_installation(directory: Path, version: str) -> Installation | No
     return Installation("machine" if machine else "user", directory, version)
 
 
+def is_portable(paths: RuntimePaths) -> bool:
+    return isinstance(paths, ProductRuntimePaths) and paths.mode is DeploymentMode.PORTABLE
+
+
 def detect_installation(paths: RuntimePaths, current_version: str) -> Installation | None:
-    if (not isinstance(paths, ProductRuntimePaths) or paths.mode is not DeploymentMode.INSTALLED
-            or sys.platform != "win32"):
+    if not isinstance(paths, ProductRuntimePaths) or sys.platform != "win32":
         return None
     try:
+        if is_portable(paths):
+            from .portable_install import detect
+            return detect(paths.executable_dir, current_version)
+        if paths.mode is not DeploymentMode.INSTALLED:
+            return None
         return _registered_installation(paths.executable_dir, current_version)
     except (OSError, ValueError, TypeError, RuntimeError):
         return None
+
+
+def prepare_portable(installation, download, *, cancel, progress):
+    from .portable_install import prepare
+    return prepare(installation, download, cancel=cancel, progress=progress)
+
+
+def discard_preparation(prepared):
+    if prepared is not None:
+        prepared.discard()
+
+
+def portable_updated(installation):
+    from .portable_install import reconcile
+    return reconcile(installation)
 
 
 def _hold_file(stack: ExitStack, path: Path) -> None:
@@ -164,6 +192,19 @@ def _stage_helper(stack: ExitStack, directory: Path, cache: Path, expected: str)
     return helper
 
 
+def _helper_environment() -> dict[str, str]:
+    """独立启动更新助手。只撤下本进程初始化 Qt 时写入的绘制设置。"""
+    environment = os.environ.copy()
+    for name, value in PRODUCT_RENDERING:
+        if name in environment:
+            if environment[name] != value:
+                raise ValueError("应用绘制环境已变化")
+            del environment[name]
+    # 新版在同一路径启动，要求冻结器把它当作全新的应用，不能沿用上一代进程状态。
+    environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return environment
+
+
 def _start_helper(stack: ExitStack, helper: Path, request: InstallRequest) -> None:
     kernel = ctypes.WinDLL("kernel32")
     kernel.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
@@ -183,9 +224,12 @@ def _start_helper(stack: ExitStack, helper: Path, request: InstallRequest) -> No
     startup.lpAttributeList = {"handle_list": [parent, ready]}
     old = request.installation
     package = request.download.package
-    data = "\n".join((str(parent), str(ready), request.language, str(old.directory), old.scope, old.version,
-                      package.version, request.download.path.name, str(package.size),
-                      *(str(value) for value in request.download.identity), package.sha256))
+    if old.scope == "portable":
+        data = "\n".join((str(parent), str(ready), request.language, request.prepared.operation))
+    else:
+        data = "\n".join((str(parent), str(ready), request.language, str(old.directory), old.scope, old.version,
+                          package.version, request.download.path.name, str(package.size),
+                          *(str(value) for value in request.download.identity), package.sha256))
     system = _windows_directory() / "System32"
     # 冻结程序的 DLL 搜索目录只适用于自身，不能由安装器继承。
     if not kernel.SetDllDirectoryW(None):
@@ -193,7 +237,7 @@ def _start_helper(stack: ExitStack, helper: Path, request: InstallRequest) -> No
     try:
         process = subprocess.Popen(
             [str(helper)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            cwd=system, startupinfo=startup, close_fds=True,
+            cwd=system, startupinfo=startup, close_fds=True, env=_helper_environment(),
         )
     finally:
         kernel.SetDllDirectoryW(ctypes.c_wchar_p(sys._MEIPASS))
@@ -213,6 +257,11 @@ def launch_install(request: InstallRequest) -> bool:
 
     try:
         old = request.installation
+        if old.scope == "portable":
+            from .portable_install import handoff
+            return handoff(request, _start_helper)
+        if request.prepared is not None:
+            raise ValueError("安装版不能接收便携更新任务")
         if _registered_installation(old.directory, old.version) != old or request.language not in ("zh", "en"):
             raise ValueError("原安装状态已变化")
         _, _, helper_hash, isolated = sys._cangoo_inno_identity
@@ -235,6 +284,7 @@ def launch_install(request: InstallRequest) -> bool:
             _start_helper(stack, helper, request)
         return True
     except (DownloadError, OSError, ValueError, RuntimeError, AttributeError, TypeError):
+        discard_preparation(request.prepared)
         message = ("Could not start the update. Reopen Cangoo and check for updates." if request.language == "en"
                    else "未能启动升级。请重新打开小仓检查更新。")
         ctypes.windll.user32.MessageBoxW(None, message, "Cangoo", 0x10)

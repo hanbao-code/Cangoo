@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 from collections.abc import Callable
+from pathlib import Path
 from uuid import uuid4
 
 from desktop.application.settings_store import (
@@ -152,10 +153,24 @@ class UpdateStateStore:
 
         return self._compute(validate)
 
-    def download_settings(self, **changes) -> tuple[dict, dict]:
-        """在同一把文件锁中合并下载偏好，并返回同时读到的检查结果。"""
+    def download_settings(self, *, portable_root: Path | None = None, **changes) -> tuple[dict, dict]:
+        """合并同一副本的下载偏好。便携设置文件只保留版本检查，不携带计费许可。"""
         if not changes.keys() <= download_defaults().keys() - {"schema"}:
             raise ValueError("未知的更新设置")
+
+        if portable_root is not None:
+            from .update_download_cache import DownloadError, portable_policy
+
+            def update(options):
+                value = download_defaults() if options is None else _download_settings({"update_download": options})
+                value.update(changes)
+                return _download_settings({"update_download": value})
+
+            state = self.load()
+            try:
+                return state, portable_policy(portable_root, update, write=bool(changes))
+            except (DownloadError, OSError, ValueError, TypeError, RecursionError) as exc:
+                raise UpdateStateError("SETTINGS_UNAVAILABLE") from exc
 
         def compute(settings):
             _state(settings)

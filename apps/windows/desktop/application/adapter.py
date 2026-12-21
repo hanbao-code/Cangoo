@@ -32,6 +32,7 @@ from core.database import (
     StrengthEvaluationError,
 )
 from core.health import HealthTool
+from core.key_recovery import is_recovery_snapshot, recovery_directory, recovery_pending
 from core.password_tools import PasswordTools
 from core.hotkey_parser import (
     check_hotkey_conflict,
@@ -148,6 +149,7 @@ class _SelectionTicket:
     target: DatabaseTarget
     file_identity: tuple[int, int, int, int] | None
     expires_at: float
+    recovery_identity: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,6 +498,10 @@ class ApplicationAdapter:
             tuple[str, int, int], ...
         ] = ()
         self._change_key_recovery_snapshot_path: str | None = None
+        self._key_review_target: Path | None = None
+        self._key_review_requested = False
+        self._key_change_notice = ""
+        self._review_key_files = None
         self._native_change_key_settlement: (
             _NativeChangeKeySettlement | None
         ) = None
@@ -506,6 +512,26 @@ class ApplicationAdapter:
     def active_database_path(self) -> Path | None:
         with self._lock:
             return self._database_path
+
+    def bind_key_review(self, presenter) -> None:
+        """原生恢复窗只接收已经过路径端口检查的目标，网页不能指定工作副本。"""
+        self._review_key_files = presenter
+
+    @property
+    def pending_key_recovery(self) -> bool:
+        with self._lock:
+            path = self._database_path or self._key_review_target
+            return bool(path and recovery_pending(path))
+
+    def take_key_review_request(self) -> bool:
+        with self._lock:
+            requested, self._key_review_requested = self._key_review_requested, False
+            return requested and self.pending_key_recovery
+
+    def take_key_change_notice(self):
+        with self._lock:
+            issue, self._key_change_notice = self._key_change_notice, ""
+            return self._database_path, issue
 
     def _submit_worker(self, worker, *arguments, **keywords):
         """将只读评级投影限定在本次后台调用，调用结束立即恢复上下文。"""
@@ -1284,6 +1310,7 @@ class ApplicationAdapter:
         self._wait_for_operations(operations)
         self._wait_for_settings_operations(settings_operations)
         with self._lock:
+            self._tickets.clear()
             self._drop_session_setting_publications_locked(
                 session_epoch=session_epoch,
             )
@@ -1742,6 +1769,8 @@ class ApplicationAdapter:
                     expected_existing.add(
                         self._path_key(Path(startup_path))
                     )
+                self._key_review_target = Path(startup_path)
+                self._key_review_requested = recovery_pending(self._key_review_target)
                 self._expected_existing_paths_by_page[
                     page_epoch
                 ] = expected_existing
@@ -1843,6 +1872,8 @@ class ApplicationAdapter:
             ):
                 return None, "INVALID_ARGUMENT"
             original_path = raw_path.resolve(strict=False)
+            if self._isolation.allows_recovery_target(original_path):
+                return DatabaseTarget(original_path, DatabaseTargetKind.OPEN_EXISTING), None
             if self._path_was_previously_existing(
                 page_epoch,
                 original_path,
@@ -1863,6 +1894,8 @@ class ApplicationAdapter:
                 ),
                 None,
             )
+        if self._isolation.allows_recovery_target(path):
+            return DatabaseTarget(path, DatabaseTargetKind.OPEN_EXISTING), None
         if self._path_was_previously_existing(page_epoch, path):
             return None, "NOT_FOUND"
         if not self._isolation.allows_new_database(path):
@@ -1916,7 +1949,7 @@ class ApplicationAdapter:
                 return
             recent_id = str(request.arguments[2])
             path = self._recent_paths_by_id.get(recent_id)
-            if path is None or not path.is_file():
+            if path is None or not (path.is_file() or self._isolation.allows_recovery_target(path)):
                 self._recent_paths_by_id.pop(recent_id, None)
                 complete(self._error(request, "NOT_FOUND"))
                 return
@@ -1986,6 +2019,36 @@ class ApplicationAdapter:
         complete: CompletionCallback,
         target: DatabaseTarget,
     ) -> None:
+        self._key_review_target = target.path
+        if not recovery_pending(target.path):
+            self._issue_target_ticket(request, complete, target, reviewed=False)
+            return
+        if (target.kind is not DatabaseTargetKind.OPEN_EXISTING or not self._target_is_valid(target)
+                or self._review_key_files is None):
+            complete(self._error(request, "DATABASE_INVALID"))
+            return
+
+        def reviewed(path):
+            if path is None:
+                complete(self._success(request, {
+                    "selected": False, "selectionTicket": "", "displayName": "", "displayPath": "",
+                    "targetKind": "NONE", "expiresInMs": 0,
+                }))
+                return
+            if not self._isolation.allows_existing_database(path):
+                complete(self._error(request, "NOT_FOUND"))
+                return
+            self._issue_target_ticket(
+                request, complete, DatabaseTarget(path, DatabaseTargetKind.OPEN_EXISTING), reviewed=True,
+            )
+
+        self._review_key_files(target.path, request.page_epoch, reviewed)
+
+    def _issue_target_ticket(self, request, complete, target, *, reviewed) -> None:
+        recovery_id = self._recovery_identity(target.path)
+        if recovery_id is not None and not reviewed:
+            complete(self._error(request, "DATABASE_INVALID"))
+            return
         file_identity = self._file_identity(target.path)
         if (
             target.kind is DatabaseTargetKind.OPEN_EXISTING
@@ -2000,6 +2063,7 @@ class ApplicationAdapter:
             target=target,
             file_identity=file_identity,
             expires_at=self._clock() + (_SELECTION_TTL_MS / 1000),
+            recovery_identity=recovery_id,
         )
         with self._lock:
             if self._closed or request.page_epoch not in self._valid_pages:
@@ -2012,6 +2076,7 @@ class ApplicationAdapter:
                 complete(self._error(request, "REQUEST_BUSY"))
                 return
             self._prune_tickets_locked()
+            self._key_review_target = target.path
             self._tickets[ticket_value] = ticket
             if target.kind is DatabaseTargetKind.OPEN_EXISTING:
                 self._expected_existing_paths_by_page.setdefault(
@@ -2029,7 +2094,7 @@ class ApplicationAdapter:
                     "selectionTicket": ticket_value,
                     "displayName": target.path.name,
                     "displayPath": str(target.path),
-                    "targetKind": target.kind.value,
+                    "targetKind": "RECOVERY_OPEN" if reviewed else target.kind.value,
                     "expiresInMs": _SELECTION_TTL_MS,
                 },
             )
@@ -4511,6 +4576,7 @@ class ApplicationAdapter:
             )
             self._last_change_key_progress = ()
             self._change_key_recovery_snapshot_path = None
+            self._key_change_notice = ""
             self._operations[request.request_id] = operation
             scan = self._health_rescan
             if isinstance(scan, SessionStrengthQueue):
@@ -5658,6 +5724,12 @@ class ApplicationAdapter:
                 ),
             )
         status = result.status
+        if result.issue and self._database_path is not None:
+            self._key_review_target = self._database_path
+            if status in {ChangeKeyStatus.SUCCESS, ChangeKeyStatus.RESTORED}:
+                self._key_review_requested = True
+            else:
+                self._key_change_notice = result.issue
         if status is ChangeKeyStatus.SUCCESS:
             self._change_key_recovery_snapshot_path = None
             self._release_session_locked()
@@ -5743,7 +5815,7 @@ class ApplicationAdapter:
             return False
         try:
             resolved = Path(value).resolve(strict=True)
-            database_resolved = database_value.resolve(strict=True)
+            database_resolved = database_value.resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
             return False
         if resolved == database_resolved:
@@ -5751,10 +5823,10 @@ class ApplicationAdapter:
         resolved_identity = self._file_identity(resolved)
         database_identity = self._file_identity(database_resolved)
         if (
-            resolved.parent != database_resolved.parent
+            not is_recovery_snapshot(resolved)
+            or resolved.parent != recovery_directory(database_resolved)
             or resolved_identity is None
-            or database_identity is None
-            or self._same_file_object(
+            or database_identity is not None and self._same_file_object(
                 database_identity,
                 resolved_identity,
             )
@@ -9354,7 +9426,7 @@ class ApplicationAdapter:
         """Return display text and native expected-existing intent."""
 
         if settings.get("startupAutofill") is True:
-            last = self._security.get_last_db_path(strict=True)
+            last = self._security.get_last_db_path(strict=True, include_missing=True)
             if last:
                 try:
                     raw_path = Path(str(last))
@@ -9369,7 +9441,8 @@ class ApplicationAdapter:
                     path = None
                 if (
                     path is not None
-                    and self._isolation.allows_existing_database(path)
+                    and (self._isolation.allows_existing_database(path)
+                         or self._isolation.allows_recovery_target(path))
                 ):
                     return str(path), True
         default_path = self._isolation.default_database.resolve(
@@ -9377,7 +9450,7 @@ class ApplicationAdapter:
         )
         return (
             str(default_path),
-            default_path.is_file(),
+            default_path.is_file() or self._isolation.allows_recovery_target(default_path),
         )
 
     def _settings_revision(self) -> str:
@@ -9398,6 +9471,7 @@ class ApplicationAdapter:
         for path_value, used_at in self._security.get_recent_db_paths(
             5,
             strict=True,
+            include_missing=True,
         ):
             raw_path = Path(path_value)
             if not self._isolation.database_candidate_syntax_is_safe(
@@ -9407,6 +9481,7 @@ class ApplicationAdapter:
             path = raw_path.resolve(strict=False)
             if (
                 not self._isolation.allows_existing_database(path)
+                and not self._isolation.allows_recovery_target(path)
             ):
                 continue
             key = str(path)
@@ -9498,6 +9573,8 @@ class ApplicationAdapter:
                 if self._isolation.allows_new_database(target.path)
                 else "DATABASE_INVALID"
             )
+        if self._recovery_identity(target.path) != ticket.recovery_identity:
+            return "DATABASE_INVALID"
         if not self._isolation.allows_existing_database(target.path):
             return "NOT_FOUND" if not target.path.exists() else "DATABASE_INVALID"
         current_identity = self._file_identity(target.path)
@@ -9512,6 +9589,18 @@ class ApplicationAdapter:
         ):
             return "DATABASE_INVALID"
         return None
+
+    @staticmethod
+    def _recovery_identity(path: Path) -> tuple[int, int] | None:
+        if not recovery_pending(path):
+            return None
+        try:
+            info = recovery_directory(path).lstat()
+            return info.st_dev, info.st_ino
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return (0, 0)
 
     @staticmethod
     def _file_identity(
@@ -9561,7 +9650,8 @@ class ApplicationAdapter:
         ):
             return False
         if target.kind is DatabaseTargetKind.OPEN_EXISTING:
-            return self._isolation.allows_existing_database(target.path)
+            return (self._isolation.allows_existing_database(target.path)
+                    or self._isolation.allows_recovery_target(target.path))
         return self._isolation.allows_new_database(target.path)
 
     def _prune_tickets_locked(self) -> None:
@@ -9613,6 +9703,8 @@ class ApplicationAdapter:
                     operations.append(operation)
         self._wait_for_operations(operations)
         with self._lock:
+            # 公共连接页挂起时没有活动会话，撤销挂起前已签发或刚被退回的选择票据。
+            self._tickets.clear()
             self._release_session_locked()
 
     @staticmethod

@@ -34,6 +34,7 @@ from .clipboard import ProductClipboardController
 from .contract import load_bridge_contract
 from .database_targets import DatabaseTargetSelector
 from .editor_window import EditorWindowController
+from .key_controller import KeyRecoveryController
 from .quickbar import NativeQuickbarController, QuickbarFocusPort
 from .resources import ProductResourceCatalog
 from .update_controller import UpdateController
@@ -406,6 +407,8 @@ class ProductRuntime(QObject):
             accessible_rejection_sink=self._on_accessible_submit_rejected,
             request_admission=self._admit_main_bridge_request,
         )
+        self.key_recovery = KeyRecoveryController(self, isolation)
+        self.bridge.changeDatabasePasswordCompletedV1.connect(self.key_recovery.show_change_failure)
         version_resource = ProductResourceCatalog().payload_for_url(QUrl("pdm://app/assets/help/content.json"))
         if version_resource is None:
             raise RuntimeError("installed version resource is unavailable")
@@ -627,6 +630,10 @@ class ProductRuntime(QObject):
         if self._closed:
             return "STALE_PAGE"
         if self._host.m4_power_rebind_pending():
+            return "REQUEST_BUSY"
+        if command_id in {
+            CommandId.C02, CommandId.C03, CommandId.C04, CommandId.C49, CommandId.C92,
+        } and self.key_recovery.busy:
             return "REQUEST_BUSY"
         if command_id is CommandId.C04 and not self._host.ensure_m4_power_protection():
             return "INTERNAL_FAILURE"

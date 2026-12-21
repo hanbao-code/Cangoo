@@ -15,7 +15,14 @@
     zh: {manual:'使用手册',terms:'开源许可',about:'关于',licenses:'第三方许可',contents:'手册目录',image:'操作示例',next:'下一章',previous:'上一章',contact:'打开交流群，联系管理员',back:'返回',agpl:'许可证全文',openssl:'OpenSSL 附加许可',notices:'第三方声明'},
     en: {manual:'User Guide',terms:'Open-source license',about:'About',licenses:'Third-party licenses',contents:'Guide contents',image:'Example',next:'Next',previous:'Previous',contact:'Open the group to contact an administrator',back:'Back',agpl:'Full license',openssl:'OpenSSL permission',notices:'Third-party notices'},
   };
-  const licenseText = (value) => `<pre>${escape(value)}</pre>`;
+  // 直接写文本，避免 HTML 解析丢掉 pre 的首个换行、改写原始 CRLF。
+  function fillLicenseText(host) {
+    for (const pre of host.querySelectorAll('pre[data-license-text]')) {
+      const key = pre.dataset.licenseText;
+      const entry = content.license_documents[key] ?? content.licenses[key];
+      pre.textContent = entry.text;
+    }
+  }
   function licenseView(lang) {
     const copy = labels[lang];
     if (licenseDocument === 'home') return { title: copy.terms, body:
@@ -26,11 +33,11 @@
       `${content.licenseIntro[lang]}<div class="help-license-list">${content.licenses.map((entry, index) =>
         `<button type="button" class="btn btn-ghost" data-help-license-document="third-party/${index}">${escape(entry.name)}</button>`).join('')}</div>` };
     if (licenseDocument.startsWith('third-party/')) {
-      const entry = content.licenses[Number(licenseDocument.split('/')[1])];
-      return { title: entry.name, body: licenseText(entry.text) };
+      const index = Number(licenseDocument.split('/')[1]);
+      return { title: content.licenses[index].name, body: `<pre data-license-text="${index}"></pre>` };
     }
     const document = content.license_documents[licenseDocument];
-    return { title: document.title[lang], body: `<p>${escape(document.intro[lang])}</p>${licenseText(document.text)}` };
+    return { title: document.title[lang], body: `<p>${escape(document.intro[lang])}</p><pre data-license-text="${licenseDocument}"></pre>` };
   }
   function openLicenseDocument(next) {
     const item = /^third-party\/(0|[1-9]\d{0,2})$/.exec(next);
@@ -46,6 +53,7 @@
     reader.setAttribute('aria-label', view.title);
     reader.dataset.helpLicenseCurrent = licenseDocument;
     reader.innerHTML = view.body;
+    fillLicenseText(reader);
     reader.scrollTop = licenseScroll.get(next) ?? 0;
     const returnButton = (next === 'home' || next === 'third-party')
       ? reader.querySelector(`[data-help-license-document="${previous}"]`) : null;
@@ -92,10 +100,11 @@
       const view = licenseView(lang);
       body = `<section class="help-license-view"><div class="help-license-toolbar"><button type="button" class="btn btn-ghost" data-help-license-back ${licenseDocument === 'home' ? 'disabled' : ''}>${copy.back}</button><h2 data-help-license-title>${escape(view.title)}</h2></div><article class="help-article" data-help-license-reader data-help-license-current="${licenseDocument}" tabindex="0" aria-label="${escape(view.title)}">${view.body}</article></section>`;
     } else {
-      const notices = content.licenses.map((license) => `<h3>${escape(license.name)}</h3>${licenseText(license.text)}`).join('');
+      const notices = content.licenses.map((license, index) => `<h3>${escape(license.name)}</h3><pre data-license-text="${index}"></pre>`).join('');
       body = `<article class="help-article" tabindex="0" aria-label="${copy.about}">${content.about[lang].replace('{version}', escape(content.version)).replace('{author}', escape(content.author))}<section class="help-updates" data-update-panel="about"></section>${contact}<details class="help-licenses" ${licensesOpen ? 'open' : ''}><summary id="help-licenses-toggle" tabindex="0">${copy.licenses}</summary>${content.licenseIntro[lang]}${notices}</details></article>`;
     }
     page.innerHTML = `<div class="help-tabs" role="group" aria-label="${lang === 'zh' ? '帮助栏目' : 'Help sections'}">${tabs}</div>${body}`;
+    fillLicenseText(page);
     const reader = page.querySelector('[data-help-license-reader]');
     if (reader) reader.scrollTop = licenseScroll.get(licenseDocument) ?? 0;
     window.renderUpdates?.();

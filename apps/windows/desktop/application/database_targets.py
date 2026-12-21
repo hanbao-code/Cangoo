@@ -93,13 +93,15 @@ class NativeDatabaseTargetSelector:
         exists = path.exists()
         if exists and not self._isolation.allows_existing_database(path):
             return None
-        if not exists and not self._isolation.allows_new_database(path):
+        # 原路径暂时缺失但留有改密材料，只能走原生恢复检查，不能以新建签票。
+        recovery = not exists and self._isolation.allows_recovery_target(path)
+        if not exists and not recovery and not self._isolation.allows_new_database(path):
             return None
         return DatabaseTarget(
             path=path,
             kind=(
                 DatabaseTargetKind.OPEN_EXISTING
-                if exists
+                if exists or recovery
                 else DatabaseTargetKind.CREATE_NEW
             ),
         )

@@ -3,31 +3,41 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import sys
-from threading import Event
+from threading import Event, Lock
 import time
 
 from PySide6.QtCore import QObject, Signal, Slot, Qt
 
 from .update_download import DownloadError, UpdateDownloader
 from .update_feed import parse_version
-from .update_install import detect_installation
+from . import update_install
 from .update_key import UPDATE_PUBLIC_KEY
 from .update_manifest import MAX_WINDOWS_BYTES
 from .update_state import download_defaults, UpdateStateError
 
 
 def installed_updates(runtime, paths, current_version):
-    """仅在与本进程一致的 Inno 登记下创建下载端口。"""
+    """正式身份与部署位置都可确认时才创建下载端口。便携不合格时仍保留手动入口。"""
+    portable = update_install.is_portable(paths)
+    manual = (None, None) if portable else None
     if not UPDATE_PUBLIC_KEY or getattr(sys, "_cangoo_official_updates", False) is not True:
-        return None
-    installation = detect_installation(paths, current_version)
-    if installation is None:
-        return None
+        return manual
+    installation = update_install.detect_installation(paths, current_version)
+    if installation is None or (installation.scope == "portable") != portable:
+        return manual
     from .update_prompt import UpdatePrompt
 
+    if portable:
+        client = UpdateDownloader(
+            installation.cache_root, UPDATE_PUBLIC_KEY, current_version, installation=installation,
+            validate=lambda: update_install.detect_installation(paths, current_version) == installation,
+        )
+    else:
+        client = UpdateDownloader(paths.security_file.parent.parent / "Updates", UPDATE_PUBLIC_KEY, current_version)
     return (
-        UpdateDownloader(paths.security_file.parent.parent / "Updates", UPDATE_PUBLIC_KEY, current_version),
+        client,
         UpdatePrompt(runtime, paths, installation),
     )
 
@@ -35,15 +45,20 @@ def installed_updates(runtime, paths, current_version):
 class UpdatePackages(QObject):
     """网络和文件校验只经单个专用线程。取消立即撤销结果资格。"""
 
-    _progress = Signal(object, str, int, int)
+    _progress = Signal(object, str, object, object)
     _done = Signal(object, object, str)
+    _updated = Signal(bool, str)
 
     def __init__(self, owner, services):
         super().__init__(owner)
         self._owner = owner
         self._store = owner._store
         self._client, self._prompt = services or (None, None)
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="update") if services else None
+        self.portable = services is not None and (
+            self._client is None or getattr(self._client, "portable", False) is True
+        )
+        self._installation = self._client.installation if self.portable and self._client else None
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="update") if self._client else None
         self._options = download_defaults()
         self._settings_ready = False
         self._loading = False
@@ -57,25 +72,74 @@ class UpdatePackages(QObject):
         self._purpose = ""
         self._verified = None
         self._handoff = None
+        self._preparation_lock = Lock()
+        self._prepared = None
+        self._final_request = None
+        self._report_update = self._installation is not None
+        self._probing = self._report_update
+        self._launch_error = "NONE"
         self._closed = False
         self._progress.connect(self._on_progress, Qt.ConnectionType.QueuedConnection)
         self._done.connect(self._on_done, Qt.ConnectionType.QueuedConnection)
+        self._updated.connect(self._on_updated, Qt.ConnectionType.QueuedConnection)
+        if self._report_update:
+            self._pool.submit(self._check_updated)
 
     @property
     def confirming(self):
         return self._status in {"RECHECKING", "CONFIRMING"}
 
     def manual_check_started(self):
+        self._report_update = False
         if self._status == "UPDATED":
             self._status = "IDLE"
+        if self._launch_error != "NONE" and not self._probing and self._task is None:
+            self._probing = True
+            self._pool.submit(self._check_updated)
+
+    def _check_updated(self):
+        # 只有当前实例、实际版本和已提交结果都经过原生核实后才给出更新完成提示。
+        try:
+            updated, error = update_install.portable_updated(self._installation) is True, "NONE"
+        except DownloadError as failure:
+            updated, error = False, failure.code
+        except Exception:
+            updated, error = False, "INVALID"
+        try:
+            self._updated.emit(updated, error)
+        except RuntimeError:
+            pass
+
+    @Slot(bool, str)
+    def _on_updated(self, updated, error):
+        if self._closed:
+            return
+        self._probing = False
+        if self._launch_error != "NONE" and self._error == self._launch_error:
+            self._status, self._error = "IDLE", "NONE"
+        self._launch_error = error
+        if error != "NONE":
+            self._status, self._error = "FAILED", error
+        elif updated and self._report_update and not self._version:
+            self._status, self._error = "UPDATED", "NONE"
+        self._resume_selection()
+        self._owner._publish()
 
     def snapshot(self):
+        kind = "PORTABLE" if self.portable else "INSTALLER" if self._client is not None else "MANUAL"
+        status = self._status
+        if self._installation is not None and (not self._settings_ready or self._probing) and status == "IDLE":
+            status = "INSPECTING"
+        # 展开大小只在本机准备窗显示，不让网页把展开字节当成需下载的流量。
+        preparing = self.portable and status == "RECHECKING"
         return {
-            "canDownload": self._client is not None and self._settings_ready,
+            "packageKind": kind,
+            "canDownload": self._client is not None and self._settings_ready and not self._probing,
             "autoDownload": self._options["autoDownload"],
             "allowMetered": self._options["allowMetered"],
-            "packageStatus": self._status, "packageError": self._error,
-            "packageReceived": self._received, "packageTotal": self._total,
+            "packageStatus": status, "packageError": self._error,
+            "packageReceived": 0 if preparing else self._received,
+            "packageTotal": 0 if preparing else self._total,
         }
 
     def _set(self, status, error="NONE"):
@@ -90,7 +154,6 @@ class UpdatePackages(QObject):
 
         def loaded(value, error):
             self._loading = False
-            pending, self._pending_check = self._pending_check, None
             if error is not None:
                 self.settings_unavailable()
                 return
@@ -98,15 +161,26 @@ class UpdatePackages(QObject):
             self._settings_ready = True
             if self._error == "SETTINGS":
                 self._status, self._error = ("READY" if self._verified else "IDLE"), "NONE"
-            if self._options["pendingVersion"] == self._owner._version:
+            if not self.portable and self._options["pendingVersion"] == self._owner._version:
                 self._status = "UPDATED"
                 self._save(pendingVersion="")
-            state = self._owner._state
-            fresh = bool(pending and state and state["attemptId"] == pending[0])
-            self.select(state, initial=True, fresh=fresh, size=pending[1] if fresh else 0)
+            self._resume_selection()
             self._owner._publish()
 
-        self._owner._storage(self._store.download_settings, loaded)
+        self._owner._storage(self._download_settings, loaded)
+
+    def _resume_selection(self):
+        if self._probing or not self._settings_ready:
+            return
+        pending, self._pending_check = self._pending_check, None
+        state = self._owner._state
+        fresh = bool(pending and state and state["attemptId"] == pending[0])
+        self.select(state, initial=True, fresh=fresh, size=pending[1] if fresh else 0)
+
+    def _download_settings(self, **changes):
+        if self._installation is not None:
+            return self._store.download_settings(portable_root=self._installation.cache_root, **changes)
+        return self._store.download_settings(**changes)
 
     @staticmethod
     def _available(state, current_version):
@@ -117,10 +191,11 @@ class UpdatePackages(QObject):
     def select(self, state, *, fresh=False, size=0, initial=False):
         if self._closed or self._client is None:
             return
-        if not self._settings_ready:
+        if not self._settings_ready or self._probing:
             if fresh:
                 self._pending_check = state["attemptId"], size
-                self.initialize()
+                if not self._settings_ready:
+                    self.initialize()
             return
         version = self._available(state, self._owner._version)
         changed = self._version != version
@@ -131,11 +206,14 @@ class UpdatePackages(QObject):
             self._version = version
             self._received = self._total = 0
             self._status, self._error = "IDLE", "NONE"
-        if not version and not initial:
-            return
         if (fresh and type(size) is int and 0 < size <= MAX_WINDOWS_BYTES and not self._verified
                 and self._purpose in {"", "INSPECT"}):
             self._total = size
+        if self._launch_error != "NONE":
+            self._status, self._error = "FAILED", self._launch_error
+            return
+        if not version and not initial:
+            return
         automatic = bool(version and fresh and self._allowed(state, self._options, version))
         if automatic and self._purpose == "INSPECT":
             self._stop()
@@ -179,7 +257,7 @@ class UpdatePackages(QObject):
                 complete(self._owner.snapshot() if error is None else None,
                          "OK" if error is None else "INTERNAL_FAILURE")
 
-        self._owner._storage(lambda: self._store.download_settings(**changes), saved)
+        self._owner._storage(lambda: self._download_settings(**changes), saved)
 
     def set_policy(self, enabled, metered, complete):
         if (not self._settings_ready or type(enabled) is not bool or type(metered) is not bool):
@@ -216,7 +294,7 @@ class UpdatePackages(QObject):
             self._set("CANCELLED")
             self._save(handledVersion=self._version)
             return True
-        if (not self._settings_ready or not self._owner._settings_ready
+        if (not self._settings_ready or self._probing or not self._owner._settings_ready
                 or self._task is not None or self.confirming or self._owner._running):
             return False
         if action == "INSTALL" and self._verified:
@@ -240,12 +318,46 @@ class UpdatePackages(QObject):
             self._task.set()
         self._task, self._purpose = None, ""
 
+    def _take_preparation(self):
+        with self._preparation_lock:
+            prepared, self._prepared = self._prepared, None
+            return prepared
+
+    def _discard(self):
+        self._final_request = None
+        prepared = self._take_preparation()
+        if prepared is not None:
+            self._pool.submit(update_install.discard_preparation, prepared)
+
+    def _prepare(self, task, download):
+        next_report = 0.0
+
+        def report(done, total):
+            nonlocal next_report
+            if task.is_set():
+                raise DownloadError("CANCELLED")
+            now = time.monotonic()
+            if now >= next_report or done == total:
+                self._progress.emit(task, "RECHECKING", done, total)
+                next_report = now + 0.1
+
+        prepared = update_install.prepare_portable(self._installation, download, cancel=task, progress=report)
+        if prepared is None:
+            raise DownloadError("INVALID")
+        # 撤销可能发生于后台完成到 GUI 收到结果之间。锁只交接对象，不执行磁盘操作。
+        with self._preparation_lock:
+            if not task.is_set() and self._prepared is None:
+                self._prepared = prepared
+                return
+        update_install.discard_preparation(prepared)
+        raise DownloadError("CANCELLED")
+
     def _start(self, purpose, attempt=""):
         task = self._task = Event()
         self._metered_revoked = Event()
         self._purpose = purpose
         target, saved = self._version, self._verified
-        if purpose == "INSTALL":
+        if purpose in {"INSTALL", "FINAL"}:
             self._set("RECHECKING")
         elif purpose == "REMOVE":
             self._set("REMOVING")
@@ -254,15 +366,27 @@ class UpdatePackages(QObject):
         elif purpose != "INSPECT":
             self._received = 0
             self._set("PREPARING")
-        self._pool.submit(self._run, task, purpose, target, saved, attempt, self._total, self._metered_revoked)
+        if task is self._task and not self._closed:
+            self._pool.submit(self._run, task, purpose, target, saved, attempt, self._total, self._metered_revoked)
 
     def _run(self, task, purpose, version, saved, attempt, expected_size, metered_revoked):
         value, error = None, "NONE"
         try:
             if task.is_set():
                 return
-            if purpose == "INSTALL":
+            if self._launch_error != "NONE":
+                # 未解决的恢复只允许用户主动复查，不沿用旧下载意图。
+                if purpose not in {"DOWNLOAD", "ONCE"}:
+                    raise DownloadError(self._launch_error)
+                update_install.portable_updated(self._installation)
+                if task.is_set():
+                    return
+            if purpose in {"INSTALL", "FINAL"}:
                 value = self._client.recheck(saved, cancel=task)
+                if value is None or value != saved:
+                    raise DownloadError("INVALID")
+                if self.portable and purpose == "INSTALL" and not task.is_set():
+                    self._prepare(task, value)
             elif purpose == "REMOVE":
                 self._client.remove(version)
             elif purpose == "INSPECT":
@@ -287,7 +411,7 @@ class UpdatePackages(QObject):
                 pass
 
     def _download(self, task, purpose, version, attempt, expected_size, metered_revoked):
-        check, policy = self._store.download_settings()
+        check, policy = self._download_settings()
         metered = check["enabled"] and policy["autoDownload"] and policy["allowMetered"]
         next_check = 0.0
 
@@ -297,7 +421,7 @@ class UpdatePackages(QObject):
                 raise DownloadError("CANCELLED")
             # 多窗口共同使用一个设置文件。长下载期间也要尊重另一窗口的撤销。
             if (purpose == "AUTO" or metered and purpose == "DOWNLOAD") and time.monotonic() >= next_check:
-                state, current = self._store.download_settings()
+                state, current = self._download_settings()
                 if not current["allowMetered"]:
                     metered_revoked.set()
                 if purpose == "AUTO" and (self._available(state, self._owner._version) != version
@@ -316,9 +440,15 @@ class UpdatePackages(QObject):
                                      metered_revoked=metered_revoked,
                                      cancel=task, progress=progress)
 
-    @Slot(object, str, int, int)
+    @Slot(object, str, object, object)
     def _on_progress(self, task, phase, received, total):
-        if task is not self._task or phase not in {"PREPARING", "DOWNLOADING", "VERIFYING"}:
+        if task is not self._task or type(received) is not int or type(total) is not int:
+            return
+        if self.portable and phase == "RECHECKING" and self._purpose == "INSTALL":
+            if 0 <= received <= total:
+                self._prompt.progress(received, total)
+            return
+        if phase not in {"PREPARING", "DOWNLOADING", "VERIFYING"}:
             return
         if 0 <= received <= total <= MAX_WINDOWS_BYTES:
             self._received, self._total = received, total or self._total
@@ -334,22 +464,40 @@ class UpdatePackages(QObject):
             if error == "SETTINGS":
                 self.settings_unavailable()
                 return
-            if purpose == "INSTALL":
+            if purpose in {"INSTALL", "FINAL"}:
+                self._discard()
                 self._prompt.dismiss()
             if error == "METERED":
                 self._set("WAITING_NETWORK" if purpose == "AUTO" else "CONFIRM_METERED", error)
+            elif self.portable and error == "RECOVERY":
+                self._launch_error = error
+                self._verified = None
+                self._set("FAILED", error)
             elif self._verified and error not in {"INVALID", "EXPIRED", "UNAVAILABLE"}:
                 self._set("READY", error)
             else:
                 self._verified = None
                 self._set("FAILED", error)
             return
+        self._launch_error = "NONE"
         self._verified = value
         if purpose == "INSTALL":
             if value is None or not self._prompt.ready(value):
                 self.abort_install()
             else:
                 self._set("CONFIRMING")
+        elif purpose == "FINAL":
+            request = self._final_request
+            if (request is None or request.download != value or value.expired()
+                    or not self._prompt.finish_final_check(request)):
+                self.abort_install()
+                return
+            self._final_request = None
+            prepared = self._take_preparation()
+            if prepared is None:
+                self.abort_install()
+                return
+            self._exit(replace(request, prepared=prepared))
         elif purpose == "REMOVE":
             self._received = 0
             self._set("IDLE")
@@ -367,6 +515,7 @@ class UpdatePackages(QObject):
     def abort_install(self):
         if self.confirming:
             self._stop()
+            self._discard()
             self._prompt.dismiss()
             self._set("READY" if self._verified else "IDLE")
 
@@ -374,18 +523,34 @@ class UpdatePackages(QObject):
         if (self._closed or self._status != "CONFIRMING" or not self._verified
                 or request.download != self._verified):
             return
+        if self.portable:
+            if request.installation != self._installation or not self._prompt.start_final_check(request):
+                self.abort_install()
+                return
+            self._final_request = request
+            self._start("FINAL")
+            return
+        self._exit(request)
+
+    def _exit(self, request):
         self._handoff = request
         try:
             self._prompt.request_exit()
         finally:
             if not self._closed:
                 self._handoff = None
+                if self.portable:
+                    self._pool.submit(update_install.discard_preparation, request.prepared)
                 self.abort_install()
 
     def take_install(self):
-        request, self._handoff = self._handoff, None
-        if not self._closed or request is None:
+        if not self._closed:
             return None
+        request, self._handoff = self._handoff, None
+        if request is None:
+            return None
+        if self.portable:
+            return request
         try:
             self._store.download_settings(pendingVersion=request.download.package.version)
         except UpdateStateError:
@@ -393,10 +558,17 @@ class UpdatePackages(QObject):
             pass
         return request
 
+    def abandon_install(self):
+        request, self._handoff = self._handoff, None
+        if self.portable and request is not None:
+            update_install.discard_preparation(request.prepared)
+
     def close(self):
         self._closed = True
         self._stop()
+        self._discard()
         if self._prompt is not None:
             self._prompt.dismiss()
         if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
+            # 已撤权的下载在入口即返回。不能一并丢掉排队中的准备区回收任务。
+            self._pool.shutdown(wait=False, cancel_futures=not self.portable)

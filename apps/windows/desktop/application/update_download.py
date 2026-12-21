@@ -1,4 +1,4 @@
-"""Windows 安装版更新包。仅接收已选择的版本号，绝不接收界面提供的网址和文件名。"""
+"""Windows 安装包与便携 ZIP。仅接收已选择的版本号，绝不接收界面提供的网址和文件名。"""
 
 from __future__ import annotations
 
@@ -13,12 +13,13 @@ import time
 from typing import Callable
 
 from .update_download_cache import (
-    VerifiedDownload, cleanup_helpers, locked_cache, read_receipt, save_package, verify_cached,
+    SignedPackage, VerifiedDownload, cleanup_helpers, locked_cache, read_receipt, save_package, verify_cached,
 )
 from .update_download_network import DownloadError, GitHubDownload, network_cost
 from .update_feed import MAX_RESPONSE_BYTES, parse_release_page, select_latest_release
 from .update_manifest import (
-    MANIFEST_NAME, MAX_MANIFEST_BYTES, MAX_WINDOWS_BYTES, SIGNATURE_BYTES, SIGNATURE_NAME,
+    MANIFEST_NAME, MAX_MANIFEST_BYTES, MAX_WINDOWS_BYTES, PORTABLE_MANIFEST_NAME, PORTABLE_SIGNATURE_NAME,
+    SIGNATURE_BYTES, SIGNATURE_NAME,
     UpdatePackage, manifest_fields, verify_manifest, version_parts,
 )
 
@@ -30,10 +31,14 @@ class _Target:
     manifest: bytes
     signature: bytes
 
+    def signed(self):
+        return SignedPackage(self.package, self.manifest, self.signature)
+
 
 def _require_asset(assets, name: str, limit: int):
-    matches = [item for item in assets if item.get("name") == name]
-    if len(matches) != 1 or matches[0].get("state") != "uploaded":
+    matches = [item for item in assets if isinstance(item.get("name"), str)
+               and item["name"].casefold() == name.casefold()]
+    if len(matches) != 1 or matches[0]["name"] != name or matches[0].get("state") != "uploaded":
         raise DownloadError("UNAVAILABLE")
     asset = matches[0]
     size, identifier = asset.get("size"), asset.get("id")
@@ -45,7 +50,7 @@ def _require_asset(assets, name: str, limit: int):
 
 
 def _resolve(client: GitHubDownload, version: str, key: bytes, *, guard=None, on_size=None,
-             automatic=False) -> _Target:
+             automatic=False, portable=False) -> _Target:
     raw = client.get(f"tags/windows-v{version}", MAX_RESPONSE_BYTES - 2,
                      guard=guard if automatic else None)
     rows = parse_release_page(b"[" + raw + b"]")
@@ -55,20 +60,24 @@ def _resolve(client: GitHubDownload, version: str, key: bytes, *, guard=None, on
     assets = rows[0].get("assets")
     if not isinstance(assets, list) or any(not isinstance(item, dict) for item in assets):
         raise DownloadError("INVALID")
-    setup = _require_asset(assets, manifest_fields("windows", version)["name"], MAX_WINDOWS_BYTES)
-    document = _require_asset(assets, MANIFEST_NAME, MAX_MANIFEST_BYTES)
-    proof = _require_asset(assets, SIGNATURE_NAME, SIGNATURE_BYTES)
+    name = manifest_fields("windows", version, portable=portable)["name"]
+    selected = _require_asset(assets, name, MAX_WINDOWS_BYTES)
+    document = _require_asset(assets, PORTABLE_MANIFEST_NAME if portable else MANIFEST_NAME, MAX_MANIFEST_BYTES)
+    proof = _require_asset(assets, PORTABLE_SIGNATURE_NAME if portable else SIGNATURE_NAME, SIGNATURE_BYTES)
     if proof["size"] != SIGNATURE_BYTES or select_latest_release(rows) is None:
         raise DownloadError("INVALID")
     if on_size:
-        on_size(setup["size"])
+        on_size(selected["size"])
     manifest = client.get(f"assets/{document['id']}", document["size"], guard=guard)
     signature = client.get(f"assets/{proof['id']}", SIGNATURE_BYTES, guard=guard)
-    package = verify_manifest(manifest, signature, version=version, public_key=key,
+    package = verify_manifest(manifest, signature, version=version, public_key=key, portable=portable,
                               system_version=sys.getwindowsversion().build)
-    if setup["size"] != package.size or setup.get("digest") not in (None, "sha256:" + package.sha256):
+    if (selected["size"] != package.size or selected.get("digest") not in (None, "sha256:" + package.sha256)
+            or len(manifest) != document["size"]
+            or document.get("digest") not in (None, "sha256:" + hashlib.sha256(manifest).hexdigest())
+            or proof.get("digest") not in (None, "sha256:" + hashlib.sha256(signature).hexdigest())):
         raise DownloadError("INVALID")
-    return _Target(package, setup["id"], manifest, signature)
+    return _Target(package, selected["id"], manifest, signature)
 
 
 def _receive(client, target, stream, guard, progress):
@@ -98,18 +107,36 @@ def _receive(client, target, stream, guard, progress):
 class UpdateDownloader:
     """同步入口只供后台工作线程调用。文件锁覆盖判定、网络和提交，退出后自动释放。"""
 
-    def __init__(self, root: Path, public_key: bytes, current_version: str):
+    def __init__(self, root: Path, public_key: bytes, current_version: str, *, installation=None, validate=None):
         self._root = root
         self._key = public_key
+        self._version = current_version
         self._current = version_parts(current_version)
+        self.installation = installation
+        self.portable = installation is not None and installation.scope == "portable"
+        self._validate = validate
+        if self.portable and (installation.cache_root != root or installation.version != current_version
+                              or not installation.identity or not callable(validate)):
+            raise ValueError("便携更新缺少当前程序身份")
+
+    def check_instance(self):
+        if self.portable and not self._validate():
+            raise DownloadError("UNAVAILABLE")
+
+    def _resolve_current(self, client, *, guard=None) -> SignedPackage | None:
+        # 不依赖本机缓存中的签名判断当前版本。只取旧版清单及证明，不重复下载旧 ZIP。
+        if self.portable:
+            return _resolve(client, self._version, self._key, portable=True, automatic=True, guard=guard).signed()
+        return None
 
     @contextmanager
     def _locked(self, *, create=False, cleanup=False):
         try:
-            with locked_cache(self._root, create=create) as active:
-                if active and cleanup:
+            self.check_instance()
+            with locked_cache(self._root, create=create, portable=self.portable) as active:
+                if active and cleanup and not self.portable:
                     cleanup_helpers(self._root)
-                yield read_receipt(self._root, self._key) if active else None
+                yield read_receipt(self._root, self._key, portable=self.portable) if active else None
         except (ValueError, TypeError, RecursionError):
             raise DownloadError("INVALID") from None
         except OSError:
@@ -122,7 +149,10 @@ class UpdateDownloader:
             if saved.expired() or version_parts(saved.package.version) <= self._current:
                 verify_cached(saved, cancel=cancel, remove=True)
                 return None
+            if self.portable and saved.current.package.version != self._version:
+                return None
             if saved.package.version == version and verify_cached(saved, cancel=cancel):
+                self.check_instance()
                 return saved
             return None
 
@@ -144,7 +174,13 @@ class UpdateDownloader:
                     or (allow_once and automatic)):
                 raise DownloadError("INVALID")
 
+            next_identity_check = time.monotonic() + 1
+
             def guard():
+                nonlocal next_identity_check
+                if self.portable and time.monotonic() >= next_identity_check:
+                    self.check_instance()
+                    next_identity_check = time.monotonic() + 1
                 if not allow_once:
                     # 只接受无附加标志的非计费网络，或用户明确允许的计费网络。
                     cost = get_cost()
@@ -164,25 +200,45 @@ class UpdateDownloader:
                 guard()
             progress("PREPARING", 0, expected_size)
             client = GitHubDownload(cancel)
-            target = _resolve(client, version, self._key, guard=guard, on_size=on_size, automatic=automatic)
+            target = _resolve(client, version, self._key, guard=guard, on_size=on_size, automatic=automatic,
+                              portable=self.portable)
+            current = self._resolve_current(client, guard=guard)
             package = target.package
+            if self.portable and saved is not None:
+                if ((saved.current.package.version == self._version and saved.current != current)
+                        or (saved.package.version == self._version and saved.target != current)):
+                    raise DownloadError("INVALID")
             if saved and saved.package.version == version:
                 if saved.package != package:
                     raise DownloadError("INVALID")
-                if not saved.expired():
+                if not saved.expired() and saved.current == current:
                     try:
                         if verify_cached(saved, cancel=cancel):
+                            self.check_instance()
                             return saved
                     except DownloadError as error:
                         if error.code != "INVALID":
                             raise
                         # 原文件已变动时只重下到新位置，保留无法再确认的旧文件。
-            if shutil.disk_usage(self._root).free < package.size + 1024 * 1024:
-                raise DownloadError("STORAGE")
+            def check_space(remaining):
+                if shutil.disk_usage(self._root).free < remaining + 1024 * 1024:
+                    raise DownloadError("STORAGE")
+
+            def receiving(phase, received, total):
+                # ZIP 与同卷展开区可能位于不同磁盘，按实际写入量单独复核缓存空间。
+                if self.portable and received:
+                    check_space(total - received)
+                progress(phase, received, total)
+
+            def receive(stream):
+                _receive(client, target, stream, guard, receiving)
+                self.check_instance()
+
+            check_space(package.size)
+            self.check_instance()
             download = save_package(
                 self._root, package, target.manifest, target.signature, cancel=cancel, progress=progress,
-                key=self._key, previous=saved,
-                receive=lambda stream: _receive(client, target, stream, guard, progress),
+                key=self._key, previous=saved, receive=receive, current=current,
             )
             if saved:
                 try:
@@ -202,11 +258,14 @@ class UpdateDownloader:
             version = saved.package.version
             if version_parts(version) <= self._current:
                 raise DownloadError("INVALID")
-            current = _resolve(GitHubDownload(cancel), version, self._key)
-            if current.package != saved.package:
+            client = GitHubDownload(cancel)
+            target = _resolve(client, version, self._key, portable=self.portable)
+            if (target.package != saved.package or self.portable and
+                    (target.signed() != saved.target or self._resolve_current(client) != saved.current)):
                 raise DownloadError("INVALID")
             if not verify_cached(saved, cancel=cancel) or saved.expired():
                 raise DownloadError("EXPIRED")
+            self.check_instance()
             return saved
 
 

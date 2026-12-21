@@ -10,6 +10,7 @@ import ctypes
 import os
 import tempfile
 import uuid
+from ctypes import wintypes as wt
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -61,6 +62,8 @@ class RuntimePaths(Protocol):
     def allows_existing_database(self, path: Path) -> bool: ...
 
     def allows_new_database(self, path: Path) -> bool: ...
+
+    def allows_recovery_target(self, path: Path) -> bool: ...
 
     def allows_recovery_snapshot(self, path: Path) -> bool: ...
 
@@ -143,6 +146,55 @@ def database_candidate_syntax_is_safe(path: Path) -> bool:
     """不访问磁盘，仅判断候选路径是否含禁用的 Windows 语法。"""
 
     return not _has_unsafe_windows_syntax(path)
+
+
+def references_recovery_file(path: Path) -> bool:
+    """调用方已检查原始语法并展开短文件名。多硬链接还须检查其他名字。"""
+    # 正式入口的启动拒绝检查和打包工具也导入本模块。处理库路径时才加载数据库驱动。
+    from core.key_recovery import is_recovery_artifact
+
+    if is_recovery_artifact(path):
+        return True
+    try:
+        links = path.stat().st_nlink
+    except FileNotFoundError:
+        return False
+    if links <= 1:
+        return False
+    # 只读同一文件的链接名，不扫描目录。名称无法完整核实则不签发文件能力。
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.FindFirstFileNameW.argtypes = (wt.LPCWSTR, wt.DWORD, ctypes.POINTER(wt.DWORD), wt.LPWSTR)
+    kernel.FindFirstFileNameW.restype = wt.HANDLE
+    kernel.FindNextFileNameW.argtypes = (wt.HANDLE, ctypes.POINTER(wt.DWORD), wt.LPWSTR)
+    kernel.FindClose.argtypes = (wt.HANDLE,)
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = wt.DWORD(len(buffer))
+    handle = kernel.FindFirstFileNameW(str(path), 0, ctypes.byref(length), buffer)
+    if handle == wt.HANDLE(-1).value:
+        return True
+    try:
+        for index in range(links):
+            if is_recovery_artifact(Path(buffer.value)):
+                return True
+            length.value = len(buffer)
+            if not kernel.FindNextFileNameW(handle, ctypes.byref(length), buffer):
+                return ctypes.get_last_error() != 38 or index + 1 != links  # ERROR_HANDLE_EOF
+        return True
+    finally:
+        kernel.FindClose(handle)
+
+
+def missing_database_target(path: Path, *, recovery: bool) -> bool:
+    """只把确实不存在的原路径交给新建或恢复，不能把断链、访问失败当作缺失。"""
+    from core.key_recovery import recovery_pending
+
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return recovery_pending(path) is recovery
+    except OSError:
+        pass
+    return False
 
 
 def _is_below(path: Path, parent: Path) -> bool:
@@ -374,7 +426,9 @@ class ProductRuntimePaths:
         return ""
 
     def database_candidate_syntax_is_safe(self, path: Path) -> bool:
-        return database_candidate_syntax_is_safe(path)
+        from core.key_recovery import is_recovery_artifact
+
+        return database_candidate_syntax_is_safe(path) and not is_recovery_artifact(path)
 
     def prepare(self) -> str:
         """准备本模式目录并迁移旧 security.st；不创建数据库。"""
@@ -505,11 +559,13 @@ class ProductRuntimePaths:
         if not self.database_candidate_syntax_is_safe(path):
             raise ProductPathError("DATABASE_PATH_SYNTAX_FORBIDDEN")
         candidate = _canonical(path, must_exist=False)
-        if candidate.exists() or candidate.suffix:
+        # 原有库可以没有后缀。仅在确认它缺失且没有改密材料时补后缀。
+        if (candidate.suffix or not self.database_candidate_syntax_is_safe(candidate)
+                or not missing_database_target(candidate, recovery=False)):
             return candidate
         return candidate.with_suffix(".db")
 
-    def _safe_database_location(self, path: Path, *, existing: bool) -> bool:
+    def _safe_database_location(self, path: Path, *, existing: bool, snapshot: bool = False) -> bool:
         if not isinstance(path, Path) or _has_unsafe_windows_syntax(path):
             return False
         try:
@@ -528,9 +584,17 @@ class ProductRuntimePaths:
             return False
         if drive_type not in {2, 3}:
             return False
-        if not self._directory_writable(parent):
+        try:
+            if not self._directory_writable(parent):
+                return False
+            if snapshot:
+                from core.key_recovery import is_recovery_snapshot
+
+                return (is_recovery_snapshot(candidate) and candidate.is_file()
+                        and candidate.stat().st_nlink == 1)
+            return not references_recovery_file(candidate)
+        except OSError:
             return False
-        return True
 
     def allows_existing_database(self, path: Path) -> bool:
         if (
@@ -547,6 +611,17 @@ class ProductRuntimePaths:
             return False
 
     def allows_new_database(self, path: Path) -> bool:
+        return (
+            isinstance(path, Path)
+            and path.suffix.lower() == ".db"
+            and self._allows_missing(path, recovery=False)
+        )
+
+    def allows_recovery_target(self, path: Path) -> bool:
+        """恢复入口只能指向缺失、留有改密材料的正式路径。"""
+        return self._allows_missing(path, recovery=True)
+
+    def _allows_missing(self, path: Path, *, recovery: bool) -> bool:
         if (
             not isinstance(path, Path)
             or not self.database_candidate_syntax_is_safe(path)
@@ -554,16 +629,19 @@ class ProductRuntimePaths:
             return False
         try:
             return (
-                not path.exists()
-                and path.suffix.lower() == ".db"
-                and self._safe_database_location(path, existing=False)
+                self._safe_database_location(path, existing=False)
+                and missing_database_target(path, recovery=recovery)
             )
         except OSError:
             return False
 
     def allows_recovery_snapshot(self, path: Path) -> bool:
-        """改密恢复快照必须是当前数据库同目录的普通安全路径。"""
+        """新快照只在专属目录使用。旧同目录快照沿用适配器的路径和身份复查。"""
 
+        from core.key_recovery import is_recovery_snapshot
+
+        if isinstance(path, Path) and is_recovery_snapshot(path):
+            return self._safe_database_location(path, existing=True, snapshot=True)
         return self.allows_existing_database(path)
 
 
@@ -575,4 +653,6 @@ __all__ = [
     "ProductRuntimePaths",
     "RuntimePaths",
     "database_candidate_syntax_is_safe",
+    "missing_database_target",
+    "references_recovery_file",
 ]

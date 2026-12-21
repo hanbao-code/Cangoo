@@ -52,6 +52,8 @@ def _prime_windows_platform_cache_without_subprocess() -> None:
 _prime_windows_platform_cache_without_subprocess()
 
 from argon2.low_level import hash_secret_raw, Type
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 # 安全锁定专用密钥（不依赖用户密码，保持硬编码）
 SECURITY_LOCK_KEY = b'VFGL7j8WDLJCdO3ceSxh55XUbTna7UPG'
@@ -99,9 +101,9 @@ class CryptoHelper:
     def encrypt_data(plaintext: str, key: bytes) -> str:
         """AES-256-GCM 加密，返回 Base64 编码字符串"""
         nonce = os.urandom(12)
-        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
-        ciphertext, tag = cipher.encrypt_and_digest(plaintext.encode('utf-8'))
-        return base64.b64encode(nonce + ciphertext + tag).decode('utf-8')
+        # AESGCM 把 16 字节认证标签附在密文末尾，与旧字段和备份的布局一致。
+        sealed = AESGCM(key).encrypt(nonce, plaintext.encode('utf-8'), None)
+        return base64.b64encode(nonce + sealed).decode('ascii')
 
     @staticmethod
     def decrypt_data(encrypted: str, key: bytes) -> str:
@@ -109,9 +111,11 @@ class CryptoHelper:
         raw = base64.b64decode(encrypted, validate=True)
         if len(raw) < 28:
             raise ValueError('invalid field ciphertext length')
-        nonce, ciphertext, tag = raw[:12], raw[12:-16], raw[-16:]
-        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
-        return cipher.decrypt_and_verify(ciphertext, tag).decode('utf-8')
+        try:
+            plaintext = AESGCM(key).decrypt(raw[:12], raw[12:], None)
+        except InvalidTag:
+            raise ValueError('字段认证失败') from None
+        return plaintext.decode('utf-8')
 
     # --- 安全锁定加密（GCM，使用固定 SECURITY_LOCK_KEY） ---
 

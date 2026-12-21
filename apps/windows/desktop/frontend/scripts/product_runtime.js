@@ -727,6 +727,16 @@
     return true;
   }
 
+  function reviewPendingChangeKey() {
+    const path = byId('db-path');
+    if (!isLockedConnectionReady() || !path || !path.value || path.value !== runtime.displayPath) {
+      return false;
+    }
+    // 恢复只重新选择当前目标，不在这里提交密码或建立会话。
+    chooseDatabaseTarget(path.value, false);
+    return true;
+  }
+
   function showNativeClipboardUnavailableToast() {
     if (
       arguments.length ||
@@ -769,6 +779,7 @@
       lockedConnectionPresentationSample,
       consumeLockedNotice,
       showClaimedChangeKeySuccessToast,
+      reviewPendingChangeKey,
       showNativeClipboardUnavailableToast,
       setHostWindowPresentable,
     }),
@@ -11904,16 +11915,19 @@
       runtime.state === 'LOCKED' &&
       runtime.sessionEpoch === 0 &&
       reason !== 'SESSION_INVALIDATED' &&
+      reason !== 'SUSPEND_LOCK' &&
       (runtime.lastLockReason || runtime.changeKeyTerminalReason)
     ) {
       return;
     }
+    // 挂起时旧的选库回调已被原生撤销。即使原本在连接页，也要清掉等待状态和票据。
     document.documentElement.classList.add(
       'pdm-security-lock-handoff-static',
     );
     applyLocked(
       reason === 'MANUAL_LOCK' ? 'manual_lock' : 'session_invalidated',
     );
+    restoreChangeKeyConnectionNotice();
     runtime.lastLockReason = reason;
     if (reason === 'AUTO_LOCK') {
       rememberLockedNotice('AUTO');
@@ -16581,11 +16595,17 @@
       refreshControls();
       return;
     }
-    applyTargetSelection(result, !openAfterChoose);
-    if (openAfterChoose) openSelectedDatabase();
+    const connectNow = openAfterChoose && result.targetKind !== 'RECOVERY_OPEN';
+    applyTargetSelection(result, !connectNow);
+    if (connectNow) openSelectedDatabase();
   }
 
   function applyTargetSelection(result, focusPassword = true) {
+    if (result.targetKind === 'RECOVERY_OPEN') {
+      const input = byId('db-password');
+      if (input) input.value = '';
+      setStaticPasswordVisibility('db-password', 'startup-eye', false);
+    }
     runtime.selectionTicket = result.selectionTicket;
     runtime.targetKind = result.targetKind;
     runtime.targetLocked = false;
@@ -17770,7 +17790,7 @@
   function normalizeUpdateState(value) {
     const keys = ['allowMetered', 'autoDownload', 'autoNotice', 'available', 'canDownload',
       'currentVersion', 'enabled', 'error', 'intervalDays', 'lastAttemptMs', 'packageError',
-      'packageReceived', 'packageStatus', 'packageTotal', 'publishedAt', 'releaseNotes',
+      'packageKind', 'packageReceived', 'packageStatus', 'packageTotal', 'publishedAt', 'releaseNotes',
       'releaseTag', 'releaseVersion', 'remindAfterMs', 'reminder', 'resultAtMs', 'revision',
       'settingsReady', 'status'];
     if (!hasExactKeys(value, keys)) return null;
@@ -17779,10 +17799,13 @@
         !['revision', 'lastAttemptMs', 'resultAtMs', 'remindAfterMs'].every(key => Number.isSafeInteger(value[key]) && value[key] >= 0) ||
         !['packageReceived', 'packageTotal'].every(key => Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 536870912) ||
         value.packageReceived > value.packageTotal ||
+        !['INSTALLER', 'PORTABLE', 'MANUAL'].includes(value.packageKind) ||
+        (value.packageKind === 'MANUAL' && value.canDownload) ||
+        (value.packageError === 'RECOVERY' && value.packageKind !== 'PORTABLE') ||
         !['IDLE', 'INSPECTING', 'PREPARING', 'WAITING_NETWORK', 'CONFIRM_METERED', 'DOWNLOADING', 'VERIFYING',
           'READY', 'RECHECKING', 'CONFIRMING', 'REMOVING', 'FAILED', 'CANCELLED', 'UPDATED'].includes(value.packageStatus) ||
         !['NONE', 'NETWORK', 'TIMEOUT', 'UNAVAILABLE', 'INVALID', 'STORAGE', 'BUSY', 'CANCELLED', 'METERED',
-          'EXPIRED', 'SETTINGS', 'INSTALL'].includes(value.packageError) ||
+          'EXPIRED', 'SETTINGS', 'INSTALL', 'RECOVERY'].includes(value.packageError) ||
         !Number.isInteger(value.intervalDays) || value.intervalDays < 1 || value.intervalDays > 2147483647 ||
         !['IDLE', 'CHECKING', 'UPDATE_AVAILABLE', 'UP_TO_DATE', 'NO_RELEASE', 'FAILED'].includes(value.status) ||
         !['NONE', 'SETTINGS_UNAVAILABLE', 'SETTINGS_WRITE_FAILED', 'NETWORK', 'TIMEOUT', 'INCOMPLETE', 'INVALID_RESPONSE', 'RATE_LIMITED', 'CANCELLED'].includes(value.error) ||
@@ -17975,7 +17998,7 @@
     if (packageAction === 'INSTALL') {
       const blocker = updateInstallBlocker();
       if (blocker) {
-        showToast(updateLabels()[blocker], 'info');
+        showToast(updateLabels(update.packageKind)[blocker], 'info');
         return;
       }
     }
