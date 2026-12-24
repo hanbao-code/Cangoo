@@ -4,7 +4,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.system.Os
 import android.system.OsConstants
-import android.util.AtomicFile
+import androidx.core.util.AtomicFile
 import app.cangoo.android.data.VaultDescriptorAuth.field
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -96,6 +96,7 @@ internal object VaultDeletionReceipts {
         val payload = encode(receipt)
         val tag = mac(key(root, create = true), payload)
         val bytes = payload + tag
+        // 这里要核对 .new 的写入句柄。Android 10 的系统实现会直接写目标文件，统一用 AndroidX。
         val atomic = AtomicFile(file)
         var output: java.io.FileOutputStream? = null
         try {

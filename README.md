@@ -18,9 +18,12 @@
 | 平台 | 版本 | 系统要求 | 安装方式 |
 |---|---|---|---|
 | Windows | [1.2.0](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.2.0) | Windows 10（1809及以上）或 Windows 11，x64 | 首次使用可运行安装包或解压便携包。升级请看下方说明 |
-| Android | [1.0.3](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.3) | Android 10及以上，arm64 | 下载并安装 APK |
+| Android | [1.0.4](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.4) | Android 10 及以上，arm64 | 首次安装请下载 APK。1.0.3 起可在小仓内下载更新 |
 
-**升级前请先记下原库路径，制作并核对加密备份。** Windows 1.1.2 及更早的安装版、Android 1.0.2 及更早版本需要手动安装。安卓请直接覆盖安装 APK，保留原应用。从 Windows 1.1.3 安装版和 Android 1.0.3 起，可在小仓内下载后续版本。自动下载默认关闭，每次安装都要由你确认。
+**升级前请先制作并核对加密备份。** Windows 用户还请记下原库路径。自动下载默认关闭，每次安装都要由你确认。
+
+- 安卓正式版从 1.0.3 起可在“设置”中点“检查更新”，再点“下载”。1.0.2 及更早版本请手动下载 APK，直接覆盖安装。不要卸载原应用或清除数据。
+- Windows 安装版从 1.1.3 起可在小仓内下载更新。1.1.2 及更早的安装版需要手动升级。
 
 **Windows 便携版从 1.1.3 或更早版本升级时，请先手动换版一次。** 从托盘退出，保留旧目录。将官方 ZIP 解压到空目录，先别启动。按[便携版升级步骤](docs/user_guide_zh.md#安装迁移与卸载)将新版放回原路径，复制整个 data 文件夹和另存的库。用新版按原路径打开原库，核对最新记录。最近使用的库可能是验证备份用的副本。以后在符合条件的内置 NTFS 盘上可点“退出并更新”，外接盘等位置继续手动换版。
 
@@ -62,9 +65,12 @@ Cangoo is a local password manager for Windows and Android, with encrypted notes
 | Platform | Version | Requirements | Installation |
 |---|---|---|---|
 | Windows | [1.2.0](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.2.0) | Windows 10 version 1809 or later, or Windows 11; x64 | For a new installation, run setup or extract the portable ZIP. For updates, see below. |
-| Android | [1.0.3](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.3) | Android 10 or later; arm64 | Download and install the APK |
+| Android | [1.0.4](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.4) | Android 10 or later, arm64 | For a new installation, download the APK. From 1.0.3 onward, get updates in Cangoo. |
 
-**Note your vault paths, then create and verify an encrypted backup before updating.** The installed edition of Windows 1.1.2 or earlier and Android 1.0.2 or earlier require a manual update. On Android, install the APK over the existing app. Starting with Windows 1.1.3 (installed edition) and Android 1.0.3, you can download future updates in Cangoo. Automatic downloads are off by default. Every installation requires your confirmation.
+**Create and verify an encrypted backup before updating.** On Windows, also note your vault paths. Automatic downloads are off by default. Each installation requires your confirmation.
+
+- On Android, official builds from 1.0.3 onward offer Check for updates in Settings. Tap Download to get the update. For 1.0.2 or earlier, download the APK manually and install it over the existing app. Do not uninstall the app or clear its data.
+- For the installed Windows edition, you can download updates in Cangoo from 1.1.3 onward. Update 1.1.2 or earlier manually.
 
 **For Windows portable 1.1.3 or earlier, update manually once.** Exit Cangoo from the tray and keep the old folder. Extract the official ZIP into an empty folder without launching it. Follow the [portable update steps](docs/user_guide_en.md#install-migrate-and-uninstall) to put the new copy at the original path and copy the entire data folder and any separate vaults. In the new copy, select your original vault by path and check its latest entries. The most recent vault may be the one used to test your backup. Future updates offer Exit and update on eligible internal NTFS drives. Keep updating manually on external drives.
 

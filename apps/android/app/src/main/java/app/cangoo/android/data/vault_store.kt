@@ -5,8 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.system.Os
 import android.system.OsConstants
-import android.util.AtomicFile
 import android.util.Base64
+import androidx.core.util.AtomicFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -995,33 +995,46 @@ class VaultStore private constructor(context: Context, documentFactory: (Context
                         checkGeneration(ticket)
                         closeSession()
                         validatedUtf8(masterPassword, 1024).fill(0)
-                        val directory = vaultDirectory(vaultId)
-                        val files = VaultLayout.resolve(directory, vaultId)
-                        val metadata = Metadata.read(files.manifest, vaultId)
-                        val key = metadata.unlock(masterPassword, files.selection)
+                        val files = VaultLayout.resolve(vaultDirectory(vaultId), vaultId)
+                        val request = currentCoroutineContext()
+                        val guard = { request.ensureActive(); checkGeneration(ticket) }
+                        val source = VaultMigration.prepareMaster(files, vaultId, masterPassword, guard)
+                        val key = source.key
                         var database: VaultDatabase? = null
                         var transferred = false
                         try {
-                            val request = currentCoroutineContext()
-                            val guard = { request.ensureActive(); checkGeneration(ticket) }
-                            val protectedUpgrade = VaultMigration.prepare(files, vaultId, masterPassword, key, guard)
+                            guard()
                             database = VaultDatabase.open(context, files.database, key,
-                                migrationGuard = if (protectedUpgrade) guard else null)
-                            // 升级连接先关闭，再核验完整当前库及认证恢复配套；清理失败保可用库。
-                            database.close()
-                            database = null
-                            val cleanup = VaultRotation.finishRecovery(files, vaultId, key, masterPassword, guard)
-                            database = VaultDatabase.open(context, files.database, key)
-                            val currentFiles = VaultLayout.resolve(directory, vaultId)
-                            val currentMetadata = Metadata.read(currentFiles.manifest, vaultId)
-                            if (currentFiles.selection != files.selection || !metadata.sameContent(currentMetadata)) {
-                                throw VaultException(VaultError.DATA_UNAVAILABLE)
+                                migrationGuard = if (source.opening == VaultMigration.Opening.UPGRADE) guard else null)
+                            guard()
+                            val ordinary = source.opening == VaultMigration.Opening.ORDINARY
+                            if (ordinary) {
+                                source.verifyTarget(files)
+                                VaultMigration.checkLogs(files.database, reason = VaultError.RECOVERY_FAILED)
                             }
-                            currentCoroutineContext().ensureActive()
-                            checkGeneration(ticket)
+                            val cleanup = if (ordinary && VaultRotation.noPendingRecovery(files)) {
+                                // open 已实际查询成功，保留这条连接，最后一次撤权检查通过后再移交。
+                                VaultCleanupStatus(true, emptyList())
+                            } else {
+                                database.close()
+                                database = null
+                                // 在清理任何恢复副本前核对本次选定的文件，包括刚原位升级的数据库。
+                                guard()
+                                source.verifyTarget(files)
+                                if (ordinary) {
+                                    // 打开后才发现恢复材料。先关闭暂存连接，再按当前主密码独立认证。
+                                    VaultMigration.authenticateDescriptor(source.metadata, masterPassword, key, files.selection, guard)
+                                }
+                                val status = VaultRotation.finishRecovery(files, vaultId, key, masterPassword, guard)
+                                guard()
+                                database = VaultDatabase.open(context, files.database, key)
+                                source.verifyTarget(files)
+                                status
+                            }
+                            guard()
                             session = Session(vaultId, ticket, database, key, cleanup)
                             transferred = true
-                            metadata.info()
+                            source.metadata.info()
                         } finally {
                             if (!transferred) {
                                 try { database?.close() } finally { key.fill(0) }
@@ -1552,7 +1565,7 @@ internal class Metadata(
         var commitStarted = false
         try {
             output.write(json.toString().toByteArray(Charsets.UTF_8))
-            // 系统finishWrite只记录部分I/O失败；先显式同步，再核实实际提交结果。
+            // finishWrite 可能只记录 I/O 失败，先显式同步，再核实实际提交结果。
             output.fd.sync()
             checkFiles(file)
             beforeCommit()

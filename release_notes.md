@@ -2,6 +2,21 @@
 
 电脑版与安卓版各有自己的版本号。文件与校验清单见[发行页面](https://github.com/hanbao-code/Cangoo/releases)，操作步骤见[电脑版手册](docs/user_guide_zh.md)和[安卓版手册](docs/android/user_guide_zh.md)。
 
+## Android 1.0.4
+
+用主密码打开密码库更快了。原来的主密码可以继续使用，密码库和备份格式不变。
+
+本版还修复了 Android 10 上的三个问题。
+
+- 确认删除密码库后，操作可能仍然失败。
+- 旧库升级后，若临时副本未能清理，随后又改过主密码，重新解锁时可能无法继续清理。
+- 写入密码库信息时若意外中断，即使有可用的库信息副本，残留的临时文件也可能妨碍开库。
+
+适用于 Android 10 及以上的 arm64 手机。升级前请先制作并核对加密备份。
+
+- 正式版 1.0.3 可在“设置”中点“检查更新”，再点“下载”。校验通过后，点“退出并安装”，按系统提示确认。
+- 1.0.2 及更早版本请手动下载 APK，直接覆盖安装。不要卸载原应用或清除数据。
+
 ## Windows 1.2.0
 
 打开密码库、翻页和搜索更快了。从本版起，修改主密码时如果意外退出，再次选择原库时小仓会检查改密进度，需要恢复时会提示如何操作。便携版也支持应用内更新了。
@@ -126,6 +141,21 @@ Windows 1.1.0与Android 1.0.0采用 AGPL-3.0-only，Windows 随包 OpenSSL 另�
 ## English
 
 Windows and Android have separate version numbers. See the [releases page](https://github.com/hanbao-code/Cangoo/releases) for files and checksums, and the [Windows](docs/user_guide_en.md) or [Android](docs/android/user_guide_en.md) guide for instructions.
+
+### Android 1.0.4
+
+Unlocking a vault with your master password is faster. You can keep using the same password. The vault and backup formats are unchanged.
+
+This release also fixes three issues on Android 10.
+
+- Deleting a vault could fail even after you confirmed the deletion.
+- If a vault upgrade left a temporary copy behind, changing the master password could prevent cleanup from resuming on the next unlock.
+- After an interrupted write, a leftover temporary file could keep a vault from opening even when a valid backup of its metadata was available.
+
+For arm64 phones running Android 10 or later. Create and verify an encrypted backup before updating.
+
+- In the official 1.0.3 app, go to Settings, tap Check for updates and then Download. Once the APK is verified, tap Exit and install and confirm the system prompt.
+- On 1.0.2 or earlier, download the APK manually and install it over the existing app. Do not uninstall Cangoo or clear its data.
 
 ### Windows 1.2.0
 

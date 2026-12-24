@@ -33,14 +33,59 @@ internal object VaultMigration {
     fun prepare(directory: File, id: String, master: String?, key: ByteArray, guard: () -> Unit): Boolean =
         prepare(VaultLayout.resolve(directory, id), id, master, key, guard)
 
-    fun prepare(files: VaultResolvedFiles, id: String, master: String?, key: ByteArray, guard: () -> Unit): Boolean {
+    fun prepare(files: VaultResolvedFiles, id: String, master: String?, key: ByteArray, guard: () -> Unit): Boolean =
+        prepareOpen(files, id, master, key, null, guard) == Opening.UPGRADE
+
+    internal enum class Opening { ORDINARY, RECOVERY, UPGRADE }
+
+    internal class MasterOpen(val metadata: Metadata, val key: ByteArray, val opening: Opening,
+                              private val identity: VaultLayout.UnlockIdentity) {
+        fun verifyTarget(files: VaultResolvedFiles) {
+            val current = VaultLayout.resolve(files.root, metadata.id)
+            identity.verify(current)
+            val saved = Metadata.read(current.manifest, metadata.id)
+            if (!metadata.sameContent(saved)) throw VaultException(VaultError.DATA_UNAVAILABLE)
+            VaultDescriptorAuth.verify(key, saved, current.selection)
+        }
+    }
+
+    // 只在本次主密码请求内传递解封结果。返回前由这里擦除失败请求的密钥，返回后交由 Store 管理。
+    fun prepareMaster(files: VaultResolvedFiles, id: String, master: String, guard: () -> Unit): MasterOpen {
+        guard()
+        val initial = VaultLayout.unlockIdentity(files)
+        val metadata = Metadata.read(files.manifest, id)
+        val identity = initial ?: VaultLayout.UnlockIdentity(files)
+        val key = metadata.unlock(master, files.selection)
+        try {
+            guard()
+            identity.verify(VaultLayout.resolve(files.root, id))
+            val ordinary = metadata.takeIf { initial != null && VaultRotation.noPendingRecovery(files) }
+            val opening = prepareOpen(files, id, master, key, ordinary, guard)
+            return MasterOpen(metadata, key, opening, identity)
+        } catch (failure: Throwable) {
+            key.fill(0)
+            throw failure
+        }
+    }
+
+    private fun prepareOpen(files: VaultResolvedFiles, id: String, master: String?, key: ByteArray,
+                            ordinary: Metadata?, guard: () -> Unit): Opening {
         guard()
         val directory = files.database.parentFile!!
         val database = checkedFile(directory, files.database.name)
         val manifest = checkedFile(files.manifest.parentFile!!, files.manifest.name)
-        authenticateDescriptor(Metadata.read(manifest, id), master, key, files.selection, guard)
-        val version = sourceVersion(database, key, guard)
-        if (version == 4) return false
+        val saved = Metadata.read(manifest, id)
+        val direct = if (ordinary != null) {
+            if (!ordinary.sameContent(saved)) throw VaultException(VaultError.DATA_UNAVAILABLE)
+            VaultDescriptorAuth.verify(key, saved, files.selection)
+            guard()
+            probeVersion(database, key, guard, recover = false)
+        } else null
+        if (direct == 4) return Opening.ORDINARY
+        // 旧结构、待清理资产、回滚日志及生物入口沿用独立认证，认证完成前不恢复或迁移。
+        authenticateDescriptor(saved, master, key, files.selection, guard)
+        val version = direct ?: sourceVersion(database, key, guard)
+        if (version == 4) return Opening.RECOVERY
         if (version !in 1..3) throw VaultException(VaultError.DATA_UNAVAILABLE)
         var createdPending = false
         var verifiedPending = false
@@ -58,7 +103,7 @@ internal object VaultMigration {
                 }
                 syncDirectory(directory)
                 guard()
-                return true
+                return Opening.UPGRADE
             }
             if (!pending.exists()) {
                 if (!pending.mkdir()) throw VaultException(VaultError.MIGRATION_PROTECTION_FAILED)
@@ -76,7 +121,7 @@ internal object VaultMigration {
             if (recovery.exists() || !pending.renameTo(recovery)) throw VaultException(VaultError.MIGRATION_PROTECTION_FAILED)
             syncDirectory(directory)
             guard()
-            return true
+            return Opening.UPGRADE
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: VaultException) {
@@ -167,9 +212,14 @@ internal object VaultMigration {
         guard()
     }
 
-    internal fun sourceVersion(file: File, key: ByteArray, guard: () -> Unit): Int {
+    internal fun sourceVersion(file: File, key: ByteArray, guard: () -> Unit): Int =
+        requireNotNull(probeVersion(file, key, guard, recover = true))
+
+    // 只读探测返回空表示必须按原流程处理回滚日志，不能把恢复后读到的版本当作普通开库。
+    private fun probeVersion(file: File, key: ByteArray, guard: () -> Unit, recover: Boolean): Int? {
         checkLogs(file, allowRollback = true, reason = VaultError.RECOVERY_FAILED)
         guard()
+        if (!recover && File(file.path + "-journal").length() > 0L) return null
         val version = try {
             // 普通新版只识别结构；恢复后与升级副本仍执行完整一致性核验。
             try { readVersion(file, key) }
@@ -178,6 +228,7 @@ internal object VaultMigration {
                 if (failure.message?.contains("(code 776)") != true || checkedFile(file.parentFile!!, file.name + "-journal").length() == 0L) {
                     throw VaultException(VaultError.RECOVERY_FAILED)
                 }
+                if (!recover) return null
                 recoverRollback(file, key, guard)
                 guard()
                 readVersion(file, key, verifyContent = true)

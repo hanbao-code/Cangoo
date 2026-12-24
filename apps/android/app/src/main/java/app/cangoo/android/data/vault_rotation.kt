@@ -5,7 +5,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
-import android.util.AtomicFile
+import androidx.core.util.AtomicFile
 import app.cangoo.android.data.VaultDescriptorAuth.field
 import kotlinx.coroutines.CancellationException
 import net.zetetic.database.DatabaseErrorHandler
@@ -429,6 +429,12 @@ internal object VaultRotation {
 
     internal fun pendingPaths(files: VaultResolvedFiles): List<String> = remaining(files.root, rotationPaths(files) +
         recoveryNames.map { relative(files.root, File(files.database.parentFile, it)) })
+
+    // 沿用清理后的完整盘点，包含回执及其原子副本、待提交组和升级副本。盘点不明时交回原恢复流程。
+    internal fun noPendingRecovery(files: VaultResolvedFiles): Boolean = try {
+        pendingPaths(files).isEmpty()
+    } catch (failure: CancellationException) { throw failure }
+    catch (_: Exception) { false }
 
     private fun rotationPaths(files: VaultResolvedFiles): List<String> {
         val root = files.root
@@ -913,6 +919,7 @@ internal object VaultRotation {
 
     private fun readCleanupReceipt(file: File, key: ByteArray, id: String): Receipt {
         checkReceiptFiles(file)
+        // 和写入端使用同一套 .new 提交规则，同时兼容旧系统中断留下的 .bak。
         AtomicFile(file).openRead().close()
         checkReceiptFiles(file)
         if (statOrMissing(File(file.path + ".bak")) != null || statOrMissing(File(file.path + ".new")) != null) unavailable()

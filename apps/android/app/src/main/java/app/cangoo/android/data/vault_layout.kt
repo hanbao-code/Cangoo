@@ -55,6 +55,28 @@ internal object VaultLayout {
         resolved(root, selected)
     }
 
+    // 路径可能仍指向同名替换文件。只在本次互斥内核对身份，不保留口令、密钥或跨请求凭据。
+    internal class UnlockIdentity(private val files: VaultResolvedFiles) {
+        private val directories = listOfNotNull(files.root, files.database.parentFile, files.manifest.parentFile)
+            .distinct().associateWith(::directoryStat)
+        private val database = checkedRegular(files.database)
+        private val manifest = checkedRegular(files.manifest)
+
+        fun verify(current: VaultResolvedFiles) = checked {
+            if (current != files || directories.any { (path, stat) -> !sameIdentity(stat, directoryStat(path)) } ||
+                !sameIdentity(database, checkedRegular(current.database)) || !sameStamp(manifest, checkedRegular(current.manifest)) ||
+                hasManifestRecovery(current.manifest)) unavailable()
+        }
+    }
+
+    private fun hasManifestRecovery(file: File) = statOrMissing(File(file.path + ".bak")) != null ||
+        statOrMissing(File(file.path + ".new")) != null
+
+    fun unlockIdentity(files: VaultResolvedFiles): UnlockIdentity? = checked {
+        // AtomicFile 可能要先从备份恢复所选描述，这次仍走完整流程。
+        if (hasManifestRecovery(files.manifest)) null else UnlockIdentity(files)
+    }
+
     // 调用方已认证旧布局；缺标记的有效选择只补标记，不能再次选择旧根。
     fun bootstrap(root: File, id: String, guard: () -> Unit) = checked {
         guard()

@@ -1,4 +1,4 @@
-# Cangoo for Android 1.0.3 — User Guide
+# Cangoo for Android 1.0.4 — User Guide
 
 [简体中文](user_guide_zh.md) · [Project home](../../README.md) · [Release notes](../../release_notes.md) · [Third-party sources and licenses](../../third_party/android/README.md)
 
@@ -70,7 +70,7 @@ A failed or cancelled export may leave an empty or incomplete file. Check it in 
 ## Restore a backup and compare changes
 
 Choose the vault that will receive the data. If it already contains information, back it up first. You can also try a new empty vault.
-1. Unlock that vault and choose Restore from backup in Backup and restore. Select a local backup file, enter its backup password and choose Preview contents. A large backup can take time to open; animated dots mean processing continues.
+1. Unlock that vault and choose Restore from backup in Backup and restore. Select a local backup file. If the vault is locked when you return, unlock the original destination vault. Tap Continue checking the selected file. Check the file name, enter the backup password and tap Preview contents. A large backup can take time to open; animated dots mean processing continues.
 2. Check the destination vault and the passwords and notes to import. New items will be added and identical content is skipped automatically. Open a record to compare both sides. To view a hidden value such as a password, use its Show both action. Read full comparison opens long text for reading in sections.
 3. For records whose contents differ, choose Keep current or Replace current. A note from the backup can also be added while keeping existing notes. If several notes have similar titles, choose the current note to compare, then explicitly decide whether to replace it. Changing the comparison alone does not change your previous decision.
 4. Filter by action status or changed field. Use Selection at the bottom to select this page or Select filtered conflicts across pages, then choose Batch actions, select an action and confirm. Changing filters does not clear previous selections; check selected items outside the current list too. Notes needing individual review keep their previous decisions. Open their details to handle them separately.
@@ -78,7 +78,7 @@ Choose the vault that will receive the data. If it already contains information,
 
 Replacement changes the whole record, not just one field. Other current records absent from the backup are not deleted. If this record in the backup has no recovery codes, replacement clears current codes and their used marks; read the warning first. An old backup also restores used marks from that time, so check actual code usage again. Keep current avoids replacement.
 Taps and scrolling restart the idle timer while comparing. If you stop interacting, the usual auto-lock setting applies; there is no extra preview deadline. Start a new preview after closing, cancelling, locking or switching vaults. If the password is wrong, the file is damaged or the data has changed, check and retry as prompted.
-If the file picker does not show a file, browse to its saved folder through the phone’s internal storage. If the vault locks while choosing a file, unlock the original destination and re-enter the backup password as prompted to continue. Restart after switching vaults.
+If the file picker does not show a file, browse to its saved folder through the phone’s internal storage. Locking the vault does not delete the backup file. You can continue with the selected file after unlocking the same vault. Select the file again if you switch vaults, leave the restore screen or the system closes Cangoo.
 
 ## Send or receive from a nearby device
 
