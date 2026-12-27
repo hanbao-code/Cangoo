@@ -1,53 +1,17 @@
 # -*- coding: utf-8 -*-
-"""
-core/database.py — 密码管理器核心数据服务层（T1 扩展版）
+"""Windows 密码库服务，负责建库、认证、记录读写、备份快照、导入和改密。
 
-本模块从早期界面实现中剥离出全部数据库业务逻辑，
-封装为纯 Python 的 DatabaseService 类，不依赖任何 UI 框架（PyQt5/PySide6）。
+DatabaseService 不依赖界面框架。连接前的路径授权、会话撤销和后台评级由应用层编排。
+open_existing 只打开现有库，create_database 在同一目录初始化并验证新库，不覆盖已有文件。
+正式备份使用 export_backup_snapshot 和 import_backup_payload，文件加密与格式校验见 core.backup。
 
-职责范围：
-    - 加密数据库（sqleet）连接与断开 + 新建数据库（决策 D1）
-    - Argon2id 密钥派生 + SecureKeyBuffer 安全内存管理
-    - 密码记录 CRUD（TTable，按 id 操作）
-    - 加密记事本 CRUD（NotesTable，按 id 操作）
-    - 重复组检测（get_duplicate_groups，按密码明文分组）
-    - 当前密码验证（verify_current_password，决策 D5）
-    - 数据导入导出（JSON 结构）
-    - 数据库密码修改（全量重加密 + change_key，含 totp_secret 字段）
+sqleet 保护整个数据库文件。Argon2id 派生的字段密钥另用于 AES-256-GCM。
+字段分类以 _CHANGE_KEY_COLUMNS 为准。密码表的账号、密码、备注、动态口令密钥和恢复码组，
+以及记事表的标题、正文、创建时间和更新时间使用字段加密。主键只在本库定位记录。
+change_key_atomic 先改候选副本的字段和文件密钥，核验后切换。中断恢复见 core.key_recovery。
 
-数据表结构（T1 实现后）：
-    TTable    (ID, platform UNIQUE, account, password, notes,
-               totp_secret, strength, password_changed_at, updated_at,
-               is_favorite)
-    NotesTable(ID, title, content, created_at, updated_at, sort_order, is_favorite)
-    _meta     (key PRIMARY KEY, value)  — 元数据（盐值）
-
-双层加密结构：
-    - 文件级：sqleet 对整个 .db 文件加密（用户密码为密钥）
-    - 字段级：AES-256-GCM 对敏感字段加密（派生密钥从 Argon2id 派生）
-
-加密字段清单（共 8 个字段加密）：
-    - TTable:    account / password / notes / totp_secret
-    - NotesTable: title / content / created_at / updated_at
-不加密字段：
-    - TTable:    id / platform / strength / password_changed_at / updated_at /
-                 is_favorite
-    - NotesTable: id / sort_order / is_favorite
-
-password_changed_at 语义：
-    - 仅 password 字段值变更时刷新（ISO 8601 时间戳）
-    - account / notes / title 等其他字段变更不刷新
-    - 用于安全体检的"长期未更换"判定
-
-updated_at 语义：
-    - platform / account / password / notes / totp_secret 实际变化时刷新
-    - 与 password_changed_at 独立，用于最近更新排序和详情
-    - 单独收藏变化当前保持原值，等待 OPEN-DATA-001 的正式裁决
-
-错误处理约定：
-    - 所有数据库操作均 try/except，异常信息写入 self.last_error
-    - 调用方可通过 error 属性获取最近一次错误信息
-    - 本模块不弹窗、不依赖 i18n、不依赖任何 UI 组件
+编辑密码记录时，只有密码值改变才刷新 password_changed_at。名称、账号、密码、备注、
+动态口令密钥、恢复码或使用标记改变会刷新 updated_at。单独收藏和后台评级不刷新这两个时间。
 """
 
 import base64
@@ -1505,10 +1469,10 @@ class DatabaseService:
     ) -> int | dict | None:
         """新增一条密码记录，成功返回新 ID 或提交时的权威记录。
 
-        data 字段：platform(str,必填) / account / password / notes / totp_secret /
-                   is_favorite(int,默认0)
-        自动计算 strength（调 PasswordTools.check_password_strength）并分别写入
-        password_changed_at / updated_at。
+        data 接受 platform、account、password、notes、totp_secret、recovery_codes
+        和 is_favorite。新增时一并填写 password_changed_at 和 updated_at。
+        正式编辑器传 defer_strength=True，非空密码先存待测状态，由后台写回评级。
+        其他调用默认同步评级。空密码直接记为 weak。
         平台名原样保存，纯空白拒绝，并按原始字符串逐字在当前库内唯一。
         """
         self.last_error = None
@@ -1649,7 +1613,8 @@ class DatabaseService:
         revision 时看到的完整解密快照；提供后，本方法会先 ``BEGIN
         IMMEDIATE``，再在同一事务中重新读取并逐字段比较，避免检查
         revision 与 UPDATE 之间的竞态覆盖。派生评级不参与内容版本比较；
-        评分输入未变时沿用数据库当前评级。
+        评分输入未变时沿用数据库当前评级。评分输入改变且新密码非空时，
+        defer_strength=True 先保存待测状态，提交后由应用层安排评级。
         """
 
         self.last_error = None

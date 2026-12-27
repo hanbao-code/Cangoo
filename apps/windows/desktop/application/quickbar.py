@@ -1051,17 +1051,30 @@ class NativeQuickbarWidget(QWidget):
                 self.close_bar("manual", restore_if_owned=True)
                 return True
             self.reset_timer()
-            if (
-                watched is self.clear_button
-                and key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
-            ):
+            enter = key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}
+            # 生成结束后焦点会回到输入框，长按回车不能在新焦点上再次执行。
+            if enter and event.isAutoRepeat():
+                return True
+            if enter and watched is self.clear_button:
                 self._clear_search()
+                return True
+            if enter and isinstance(watched, QPushButton):
+                # Tab 聚焦的按钮可能不在方向键高亮行，沿用该按钮绑定的动作。
+                if (
+                    watched.hasFocus()
+                    and watched in self._focus_targets()
+                    and event.modifiers() in {
+                        Qt.KeyboardModifier.NoModifier,
+                        Qt.KeyboardModifier.KeypadModifier,
+                    }
+                ):
+                    watched.click()
                 return True
             if watched is self.input:
                 if key in {Qt.Key.Key_Up, Qt.Key.Key_Down}:
                     self._move(-1 if key == Qt.Key.Key_Up else 1)
                     return True
-                if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+                if enter:
                     if self._command_length is not None:
                         self.generate_requested.emit(self._command_length)
                     else:

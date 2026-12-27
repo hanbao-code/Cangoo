@@ -967,6 +967,7 @@ html[data-pdm-m4-slice="1"] .content:has(#page-notes.pdm-m4-notes-cards.active){
   display:flex;gap:4px;border-bottom:1px solid var(--hover);
   margin-bottom:24px;
 }
+.tool-tab,.check-item[data-charset]{font:inherit;letter-spacing:inherit;text-align:start}
 .tool-tab{
   padding:10px 20px;font-weight:600;font-size:calc(13px * var(--pdm-ui-font-scale));
   color:var(--text-secondary);cursor:pointer;

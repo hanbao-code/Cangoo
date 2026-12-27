@@ -101,27 +101,27 @@
   "truth_sources": [
     {
       "path": "tests/reference/frontend/scope_matrix.json",
-      "sha256": "44ed26a02cc58b840fd332bd23fafba3232c7dd0818c17ebcc2856362fd803ae"
+      "sha256": "01e1c48838a94c595cb0dff591da72a872e9979618c14247d6b83fcf1f1a2a05"
     },
     {
       "path": "../../docs/product/product_brief.md",
-      "sha256": "782add123ef9f0899cb8312a54c8754d63c0c038dc96480c61c2b5a55b8007c4"
+      "sha256": "5acfb9bf27da861a0f1f6c6c19e4938cb2bfaedab38d3eee95e2f69bcd17ad21"
     },
     {
       "path": "../../docs/product/user_scenarios.md",
-      "sha256": "35d0446f895866043d43eda927aa9cbf85f5f85f1c26558d264ee0475dc6659d"
+      "sha256": "b4c60b50e92fd3c0b59a0a57391c622e21d8fa9b7e4b66e8b77f9df432d85cef"
     },
     {
       "path": "../../docs/decisions/product_decisions.md",
-      "sha256": "f20f4968117cb5b71466dbb0404751aa5c38686ad65e3f91bff6675c7df27acd"
+      "sha256": "3fec3532fd73bfeef3df383e0d2a58656516abc4bf788ba390461c40bcfab75f"
     },
     {
       "path": "../../docs/platforms/windows/webengine_security.md",
-      "sha256": "055c6e435c477ecc58a64a2e999558cef32f4e8ee444007d5b9462da9de0d6b6"
+      "sha256": "01e819dbb3eb2bad4bb0540647919c0e5793b36ea1076d1bffff9e21f45c3a39"
     },
     {
       "path": "../../docs/platforms/windows/quality.md",
-      "sha256": "73bfe8852df768b882372651cf1fc72907b94270e0d0e338d0b0ffffdcc93fc5"
+      "sha256": "94f25cd9e290ddd8d979ee69c082a86bf433a506e26f2ff2baefafffe5394655"
     }
   ],
   "adjudications": [

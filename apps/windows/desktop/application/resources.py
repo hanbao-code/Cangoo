@@ -22,6 +22,34 @@ class ProductResourceCatalog(ResourceCatalog):
                 "vendor/qwebchannel.js",
                 b"text/javascript; charset=utf-8",
             ),
+            **{
+                f"/scripts/product/{name}.js": (
+                    f"scripts/product/{name}.js",
+                    b"text/javascript; charset=utf-8",
+                )
+                for name in (
+                    "feedback",
+                    "recents",
+                    "controls",
+                    "record_fields",
+                    "record_access",
+                    "record_codes",
+                    "vault",
+                    "record_actions",
+                    "vault_view",
+                    "health",
+                    "notes",
+                    "updates",
+                    "backup_view",
+                    "editors",
+                    "tools",
+                    "change_key",
+                    "settings_view",
+                    "settings",
+                    "backup",
+                    "events",
+                )
+            },
             "/scripts/product_runtime.js": (
                 "scripts/product_runtime.js",
                 b"text/javascript; charset=utf-8",

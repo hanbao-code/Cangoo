@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from desktop.host.focus_visibility import (
+    ExplicitConfirmationButton,
     NativeFocusVisibilityController,
     install_managed_focus_fallback,
 )
@@ -174,7 +175,7 @@ class EditorConfirmationDialog(QDialog):
         actions.addStretch(1)
         self.cancel_button = QPushButton(self)
         self.cancel_button.setObjectName("pdmEditorConfirmationCancel")
-        self.confirm_button = QPushButton(self)
+        self.confirm_button = ExplicitConfirmationButton("", self)
         self.confirm_button.setObjectName("pdmEditorConfirmationConfirm")
         actions.addWidget(self.cancel_button)
         actions.addWidget(self.confirm_button)
@@ -210,8 +211,8 @@ class EditorConfirmationDialog(QDialog):
         self.apply_projection(language, effective_theme, ui_font_scale)
         self.cancel_button.setAutoDefault(True)
         self.cancel_button.setDefault(True)
-        self.confirm_button.setAutoDefault(False)
-        self.confirm_button.setDefault(False)
+        # 同一编辑窗复用确认框，显示前先清除上次确认动作的焦点。
+        self.cancel_button.setFocus(Qt.FocusReason.OtherFocusReason)
         self.open()
         QTimer.singleShot(0, self._focus_cancel_safely)
         return token

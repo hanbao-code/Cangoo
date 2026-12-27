@@ -67,6 +67,11 @@
       onAction('query',{...requestedQuery});
     }
     function click(event) {
+      // 保留 Tab 顺序，在原生回执到达前拦住对复选框和所在标签的重复操作。
+      if (state?.busy && event.target.closest('.export-selection-item')) {
+        event.preventDefault();
+        return;
+      }
       const button = event.target.closest('button');
       if (!state || !button || !root.contains(button) || button.disabled) return;
       if (button.dataset.exportKind && validQuery()) {
@@ -76,7 +81,17 @@
       else if (button.dataset.exportAction && (button.dataset.exportAction !== 'all' || validQuery())) onAction(button.dataset.exportAction);
     }
     function key(event) {
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      // 搜索随输入刷新，复选框沿用空格和鼠标的激活路径。两者都不提交外层表单。
+      if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
+        event.stopPropagation();
+        event.preventDefault();
+        if (event.target.type === 'checkbox' && event.target === document.activeElement &&
+            !state?.busy && !event.repeat && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
+          event.target.click();
+        }
+        return;
+      }
       if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); onAction('cancel'); }
       if (event.key !== 'Tab') return;
       const targets = [...root.querySelectorAll('input:not(:disabled),button:not(:disabled)')].filter(node => node.getClientRects().length);
@@ -118,7 +133,10 @@
           }
           node._record = {kind:item.kind,id:item.id,revision:item.revision};
           node.dataset.exportRecord = id;
-          node.firstElementChild.checked = item.selected; node.firstElementChild.disabled = Boolean(value.busy);
+          // 原生 disabled 会使浏览器丢弃焦点。等待期间保留当前勾选，回执或失败后按原生结果校准。
+          const check = node.firstElementChild;
+          if (!value.busy || !node.isConnected) check.checked = item.selected;
+          check.setAttribute('aria-disabled',String(Boolean(value.busy)));
           const info = node.children[1]; info.firstElementChild.textContent = item.title; info.firstElementChild.title = item.title;
           info.lastElementChild.textContent = item.detail; info.lastElementChild.hidden = !item.detail;
           node.lastElementChild.textContent = item.kind === 'PASSWORD' ? w.passwords : w.notes;
@@ -229,8 +247,13 @@
     }
     async function finish(action) {
       if (finishing) return;
-      if (!ticket) { dispose(); onDone(null); return; }
       finishing = true; queuedQuery = null; busy = true; render();
+      // 开始回执晚到时，先等原生撤销草稿，再恢复外层导出或发送。
+      if (!ticket) {
+        await beginning;
+        if (!alive) return;
+        if (!ticket) { dispose(); onDone(null); return; }
+      }
       try {
         const result = await request('finishExportSelectionV1',[ticket,action]);
         if (!alive) return;
@@ -255,14 +278,15 @@
         Math.max(0,current.offset + (name === 'next' ? current.limit : -current.limit)),current.limit]);
     }
     render();
-    request('beginExportSelectionV1').then(result => {
+    const beginning = request('beginExportSelectionV1').then(result => {
       if (!validInfo(result) || result.selectionTicket.length < 16) throw 'INTERNAL_FAILURE';
       ticket = result.selectionTicket;
       if (!alive) { request('finishExportSelectionV1',[ticket,'CANCEL']).catch(() => {}); return; }
+      if (finishing) return;
       current = {...current,...result};
       const query = queuedQuery || queryIntent; queuedQuery = null;
       pageRequest('listExportSelectionV1',[ticket,query.query,query.kind,0,current.limit]);
-    }).catch(code => { if (alive) { busy = false; lastError = code; render(); } });
+    }).catch(code => { if (alive && !finishing) { busy = false; lastError = code; render(); } });
     return {dispose,appearance(language) {
       w = TEXT[language === 'EN' ? 'EN' : 'ZH']; view.appearance(language); render();
     }};

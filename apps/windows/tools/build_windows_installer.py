@@ -169,6 +169,23 @@ def build_environment(toolchain: Path, output: Path) -> dict[str, str]:
     return env
 
 
+def _acceptance_work_root() -> Path:
+    """验收限定目录由本机测试源码固定，不能随日常构建工作根改变。"""
+    # 与原生静态断言共用一行 ASCII 字符串。只允许 JSON 与 C++ 解释一致的目录字面量。
+    policy = ROOT / "tests/tools/native/cleanup_work_root.h"
+    if policy.resolve(strict=True) != policy:
+        raise ValueError("验收目录声明不能重定向")
+    text = policy.read_text(encoding="ascii")
+    value = json.loads(text)
+    if (type(value) is not str or not re.fullmatch(r"D:\\[A-Za-z0-9_]+\\[A-Za-z0-9_]+_work", value)
+            or text != json.dumps(value) + "\n"):
+        raise ValueError("验收目录声明格式无效")
+    work = Path(value)
+    if not work.is_dir() or work.resolve(strict=True) != work:
+        raise ValueError("验收目录不存在或已重定向")
+    return work
+
+
 def validate_acceptance(value: dict | None) -> dict:
     """隔离身份及删除根只能在编译时明确指定，生产没有路径参数。"""
     if value is None:
@@ -181,10 +198,12 @@ def validate_acceptance(value: dict | None) -> dict:
     for key, production in (("msi_upgrade_code", MSI_UPGRADE_CODE), ("bundle_upgrade_code", BUNDLE_UPGRADE_CODE)):
         if str(uuid.UUID(value[key])).lower() == str(uuid.UUID(production)).lower():
             raise ValueError("隔离安装不得复用正式身份")
-    work = Path("D:/pycharm/Password_manager_work").resolve(strict=True)
+    work = _acceptance_work_root()
     for key in ("cleanup_root", "install_directory"):
-        path = Path(value[key]).absolute()
-        allowed = path.resolve().is_relative_to(work) and path.resolve() != work
+        path = Path(value[key])
+        if not path.is_absolute() or ".." in path.parts or not re.fullmatch(r"[A-Za-z]:", path.drive):
+            raise ValueError("验收路径须为本机绝对路径且不能向上跳转")
+        allowed = path.is_relative_to(work) and path != work and path.resolve() == path
         if key == "install_directory" and not allowed:
             programs = current_user_programs_directory()
             allowed = path.parent.resolve() == programs.resolve() and bool(re.fullmatch(r"CangooMsiAcceptance_[a-f0-9]{8}", path.name))

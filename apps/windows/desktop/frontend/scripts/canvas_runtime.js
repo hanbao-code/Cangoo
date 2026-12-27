@@ -4777,20 +4777,27 @@ function rand(s){return s[Math.floor(Math.random()*s.length)]}
    工具
    ============================================================ */
 function switchTool(t){
-  $$('.tool-tab').forEach(x=>x.classList.toggle('active',x.dataset.tool===t));
+  $$('.tool-tab').forEach(x=>{
+    const active=x.dataset.tool===t;
+    x.classList.toggle('active',active);
+    x.setAttribute('aria-pressed',String(active));
+  });
   $$('.tool-panel').forEach(x=>x.classList.remove('active'));
   $('#tool-'+t).classList.add('active');
 }
 
-/* 字符集勾选切换：更新 state.genCharset + UI 勾选态。
-   持久化策略：同 syncGenLength，仅连接后写 settings.json（generator.charset.{lower,upper,digit,symbol}），
-   未连接时仅改内存不持久化。Win 端：if(state.connected) config.set('generator.charset.'+k, state.genCharset[k]); */
+function syncCharsetButton(item,checked){
+  item.classList.toggle('checked',checked);
+  item.setAttribute('aria-pressed',String(checked));
+  const mark=item.querySelector('.check-box');
+  if(mark) mark.textContent=checked?'✓':'';
+}
+
+/* 演示和产品共用按钮状态。正式窗口在连接后另由原生保存有效策略。 */
 function toggleCharset(el){
   const k = el.dataset.charset;
   state.genCharset[k] = !state.genCharset[k];
-  el.classList.toggle('checked',state.genCharset[k]);
-  el.querySelector('.check-box').textContent = state.genCharset[k]?'✓':'';
-  /* Win 端：if(state.connected) config.set('generator.charset.'+k, state.genCharset[k]); */
+  syncCharsetButton(el,state.genCharset[k]);
 }
 
 function toggleGeneratorAvoid(checked){
@@ -4830,11 +4837,7 @@ function resetGenConfig(){
   ['lower','upper','digit','symbol'].forEach(k=>{
     state.genCharset[k] = true;
     const item = document.querySelector(`.check-item[data-charset="${k}"]`);
-    if(item){
-      item.classList.add('checked');
-      const box = item.querySelector('.check-box');
-      if(box) box.textContent = '✓';
-    }
+    if(item) syncCharsetButton(item,true);
   });
   state.genAvoidAmbiguous=false;
   const avoid=$('#gen-avoid');

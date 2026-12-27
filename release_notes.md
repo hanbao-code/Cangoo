@@ -2,6 +2,21 @@
 
 电脑版与安卓版各有自己的版本号。文件与校验清单见[发行页面](https://github.com/hanbao-code/Cangoo/releases)，操作步骤见[电脑版手册](docs/user_guide_zh.md)和[安卓版手册](docs/android/user_guide_zh.md)。
 
+## Windows 1.2.1
+
+在自定义备份里改选记录时，按回车不会再误导出上一次选中的记录。如果你曾在改选时意外生成备份，请先在“导入”里预览，核对内容后再使用或分享。
+
+- 自定义备份时，输入关键词就能筛选记录。移到复选框后，按回车或空格可以勾选或取消，焦点留在原行。点“完成”只确认选择，回到导出页再点“开始导出”。
+- 放弃修改、删除记事或更换整组恢复码时，用 Tab 移到要选的按钮，按回车即可确认。确认框刚打开时直接按回车，仍会继续编辑或取消删除。
+- 在 Quick Bar 里，可以用键盘复制任一行的账号或密码。在“工具”里，也能用键盘切换工具和选择字符类型。
+- 如果密码记录已在别处更改，可以先保留草稿，核对要保留的改动，再加载最新内容。确认加载后，最新记录会替换草稿。
+
+适用于 Windows 10（1809 及以上）和 Windows 11 的 x64 电脑。密码库和备份格式不变。更新前请记下原库路径，做好完整的加密备份并确认能恢复。
+
+安装版从 1.1.3 起可在小仓内更新。便携版从 1.2.0 起可在符合条件的内置 NTFS 磁盘上直接更新。若只看到“手动下载”或使用更早版本，请先查看“帮助”里的“安装、迁移与卸载”。手动更新便携版时，请保留整个 data 文件夹和另存的密码库。
+
+Windows 程序未做代码签名，系统可能提示发布者未知。手动下载时请核对文件来源和发行页的 SHA-256 校验值。
+
 ## Android 1.0.4
 
 用主密码打开密码库更快了。原来的主密码可以继续使用，密码库和备份格式不变。
@@ -141,6 +156,21 @@ Windows 1.1.0与Android 1.0.0采用 AGPL-3.0-only，Windows 随包 OpenSSL 另�
 ## English
 
 Windows and Android have separate version numbers. See the [releases page](https://github.com/hanbao-code/Cangoo/releases) for files and checksums, and the [Windows](docs/user_guide_en.md) or [Android](docs/android/user_guide_en.md) guide for instructions.
+
+### Windows 1.2.1
+
+When you change which records to back up, pressing Enter no longer exports the previous selection by mistake. If you ever got an unexpected backup file while revising a selection, preview it under Import and check its contents before using or sharing it.
+
+- In a custom backup, results update as you type. Move to a checkbox and press Enter or Space to check or uncheck it. Focus stays on the same row. Done confirms your selection. Choose Start Export on the export page to create the file.
+- When discarding edits, deleting a note or replacing recovery codes, use Tab to reach the button you want and press Enter. Pressing Enter when the prompt first opens still keeps your edits or records.
+- In Quick Bar, use the keyboard to copy the account or password from any result. You can also switch tools and choose character types with the keyboard.
+- If a password record changed elsewhere, keep your draft while you review your edits. Confirming Load latest replaces your draft with the current record.
+
+For x64 PCs running Windows 10 version 1809 or later, or Windows 11. Vault and backup formats are unchanged. Before updating, note your vault path, make a full encrypted backup and check that you can restore it.
+
+In-app updates are available from 1.1.3 for the installed edition and from 1.2.0 for portable copies on eligible internal NTFS drives. If you only see Manual download or use an earlier version, read Install, migrate and uninstall in Help first. For manual portable updates, keep the entire data folder and any separate vaults.
+
+Windows may show an unknown publisher warning because the program is not code-signed. For manual downloads, check the source and the SHA-256 checksum on the release page.
 
 ### Android 1.0.4
 

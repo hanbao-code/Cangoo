@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DEFAULT_WORK_ROOT = Path(r"D:\pycharm\Password_manager_work")
+# 双端仓以仓库为项目，独立的 Windows 源码以自己的根目录为项目。
+_WINDOWS_ROOT = Path(__file__).resolve().parents[1]
+_PROJECT = (_WINDOWS_ROOT.parents[1] if _WINDOWS_ROOT.name == "windows" and _WINDOWS_ROOT.parent.name == "apps"
+            else _WINDOWS_ROOT)
+DEFAULT_WORK_ROOT = _PROJECT.parent / (_PROJECT.name + "_work")
 RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 OWNER_MARKER = ".pdm-run-owner.json"
 

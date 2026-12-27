@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QProxyStyle,
+    QPushButton,
     QStyle,
     QStyleOption,
     QTextEdit,
@@ -607,7 +608,30 @@ class NativeFocusVisibilityController(QObject):
         return True
 
 
+class ExplicitConfirmationButton(QPushButton):
+    """取消保持默认。明确聚焦的确认按钮自行处理回车，避免 Qt 将按键转给默认按钮。"""
+
+    def __init__(self, text: str, parent: QWidget) -> None:
+        super().__init__(text, parent)
+        self.setAutoDefault(False)
+        self.setDefault(False)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() not in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
+            super().keyPressEvent(event)
+            return
+        event.accept()
+        if (
+            self.hasFocus() and self.isVisible() and self.isEnabled()
+            and event.modifiers() in {Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier}
+            and not event.isAutoRepeat()
+            and not NativeFocusVisibilityController._is_composing_key(event)
+        ):
+            self.click()
+
+
 __all__ = [
+    "ExplicitConfirmationButton",
     "FocusVisibilityMode",
     "install_managed_focus_fallback",
     "ManagedFocusProxyStyle",

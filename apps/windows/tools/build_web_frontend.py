@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from html.parser import HTMLParser
 import json
 import re
 import shutil
@@ -169,10 +170,40 @@ def _assert_external_only(html: str, label: str) -> None:
         raise ValueError(f"{label}: remote resource reference found")
 
 
+class _ProductScripts(HTMLParser):
+    """读取实际脚本顺序，避免因属性换序或引号不同而漏掉重复加载。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.paths: list[str] = []
+
+    def handle_starttag(self, tag, attrs) -> None:
+        if tag != "script":
+            return
+        values = dict(attrs)
+        path = values.get("src") or ""
+        if (len(values) != len(attrs) or "defer" not in values or "async" in values
+                or "type" in values or "nomodule" in values
+                or not re.fullmatch(r"(?:scripts|vendor)/(?:product/)?[\w.-]+\.js", path)):
+            raise ValueError("product shell requires fixed, deferred classic scripts")
+        self.paths.append(path)
+
+
+def product_modules(shell: str) -> list[str]:
+    scripts = _ProductScripts()
+    scripts.feed(shell)
+    scripts.close()
+    if not scripts.paths or scripts.paths[-1] != "scripts/product_runtime.js":
+        raise ValueError("product_runtime.js must load last")
+    if len(scripts.paths) != len(set(scripts.paths)):
+        raise ValueError("duplicate product script")
+    return [path for path in scripts.paths if path.startswith("scripts/product/")]
+
+
 def _assert_sources() -> None:
     owned_paths = [
         FRONTEND / "canvas.html",
-        *(FRONTEND / "scripts").glob("*.js"),
+        *(FRONTEND / "scripts").rglob("*.js"),
         *(FRONTEND / "design").glob("*.js"),
     ]
     combined = "\n".join(_read(path) for path in owned_paths)
@@ -180,6 +211,11 @@ def _assert_sources() -> None:
         raise ValueError("shared source: executable inline event handler found")
     if STYLE_ATTRIBUTE_RE.search(combined):
         raise ValueError("shared source: inline style attribute found")
+    # 正式模块先声明工厂，主入口最后创建实例。模块不能遗漏或重复加载。
+    modules = sorted(path.relative_to(FRONTEND).as_posix()
+                     for path in (FRONTEND / "scripts/product").glob("*.js"))
+    if sorted(product_modules(_read(FRONTEND / "product_shell.html"))) != modules:
+        raise ValueError("product_shell.html must load each product module once before the entry")
     _assert_external_only(
         _read(FRONTEND / "editor_shell.html"),
         "editor shell",

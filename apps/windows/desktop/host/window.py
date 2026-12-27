@@ -39,6 +39,7 @@ from .diagnostics import (
     RendererTerminationStatus,
 )
 from .focus_visibility import (
+    ExplicitConfirmationButton,
     NativeFocusVisibilityController,
     install_managed_focus_fallback,
 )
@@ -2425,18 +2426,14 @@ class HostWindow(QMainWindow):
             dialog.setWindowTitle(labels["title"])
             dialog.setText(labels["message"])
             dialog.setWindowModality(Qt.WindowModality.WindowModal)
-            exit_button = dialog.addButton(
-                labels["exit"],
-                QMessageBox.ButtonRole.DestructiveRole,
-            )
+            exit_button = ExplicitConfirmationButton(labels["exit"], dialog)
+            dialog.addButton(exit_button, QMessageBox.ButtonRole.DestructiveRole)
             cancel_button = dialog.addButton(
                 labels["cancel"],
                 QMessageBox.ButtonRole.RejectRole,
             )
             dialog.setDefaultButton(cancel_button)
             dialog.setEscapeButton(cancel_button)
-            exit_button.setAutoDefault(False)
-            exit_button.setDefault(False)
             cancel_button.setAutoDefault(True)
             cancel_button.setDefault(True)
             dialog.setFocusPolicy(Qt.FocusPolicy.ClickFocus)

@@ -257,8 +257,8 @@
     <!-- 工具 -->
     <section class="page" id="page-tools">
       <div class="tool-tabs">
-        <div class="tool-tab active" data-tool="gen" data-pdm-onclick="switchTool('gen')" data-i18n="tool.tab.gen">密码生成器</div>
-        <div class="tool-tab" data-tool="check" data-pdm-onclick="switchTool('check')" data-i18n="tool.tab.check">密码强度检测</div>
+        <button type="button" class="tool-tab active" data-tool="gen" aria-controls="tool-gen" aria-pressed="true" data-pdm-onclick="switchTool('gen')" data-i18n="tool.tab.gen">密码生成器</button>
+        <button type="button" class="tool-tab" data-tool="check" aria-controls="tool-check" aria-pressed="false" data-pdm-onclick="switchTool('check')" data-i18n="tool.tab.check">密码强度检测</button>
       </div>
 
       <!-- 生成器 -->
@@ -277,18 +277,18 @@
           <div class="tool-row">
             <div class="tool-label"><span data-i18n="tool.gen.label.charset">字符类型</span></div>
             <div class="check-grid">
-              <div class="check-item checked" data-charset="lower" data-pdm-onclick="toggleCharset(this)">
-                <div class="check-box">✓</div><span class="check-label" data-i18n="tool.gen.charset.lower">小写字母 a-z</span>
-              </div>
-              <div class="check-item checked" data-charset="upper" data-pdm-onclick="toggleCharset(this)">
-                <div class="check-box">✓</div><span class="check-label" data-i18n="tool.gen.charset.upper">大写字母 A-Z</span>
-              </div>
-              <div class="check-item checked" data-charset="digit" data-pdm-onclick="toggleCharset(this)">
-                <div class="check-box">✓</div><span class="check-label" data-i18n="tool.gen.charset.digit">数字 0-9</span>
-              </div>
-              <div class="check-item checked" data-charset="symbol" data-pdm-onclick="toggleCharset(this)">
-                <div class="check-box">✓</div><span class="check-label" data-i18n="tool.gen.charset.symbol">特殊字符 !@#$%^&amp;*()[]</span>
-              </div>
+              <button type="button" class="check-item checked" data-charset="lower" aria-pressed="true" data-pdm-onclick="toggleCharset(this)">
+                <span class="check-box" aria-hidden="true">✓</span><span class="check-label" data-i18n="tool.gen.charset.lower">小写字母 a-z</span>
+              </button>
+              <button type="button" class="check-item checked" data-charset="upper" aria-pressed="true" data-pdm-onclick="toggleCharset(this)">
+                <span class="check-box" aria-hidden="true">✓</span><span class="check-label" data-i18n="tool.gen.charset.upper">大写字母 A-Z</span>
+              </button>
+              <button type="button" class="check-item checked" data-charset="digit" aria-pressed="true" data-pdm-onclick="toggleCharset(this)">
+                <span class="check-box" aria-hidden="true">✓</span><span class="check-label" data-i18n="tool.gen.charset.digit">数字 0-9</span>
+              </button>
+              <button type="button" class="check-item checked" data-charset="symbol" aria-pressed="true" data-pdm-onclick="toggleCharset(this)">
+                <span class="check-box" aria-hidden="true">✓</span><span class="check-label" data-i18n="tool.gen.charset.symbol">特殊字符 !@#$%^&amp;*()[]</span>
+              </button>
               <label class="check-item gen-avoid-item" id="gen-avoid-item">
                 <input class="check-native" type="checkbox" id="gen-avoid" data-pdm-onchange="toggleGeneratorAvoid(this.checked)">
                 <span class="check-box" aria-hidden="true"></span><span class="check-label" data-i18n="tool.gen.avoidAmbiguous">排除易混淆字符 0O1lI</span>

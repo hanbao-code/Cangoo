@@ -173,9 +173,19 @@ private:
 
 #ifdef CANGOO_CLEANUP_ACCEPTANCE
 constexpr std::wstring_view acceptance_root = CANGOO_CLEANUP_TEST_ROOT;
-constexpr std::wstring_view work_prefix = L"D:\\pycharm\\Password_manager_work\\";
+// 与 MSI 验收脚本共用固定的单行字符串。补上目录分隔符，避免相似目录名通过。
+constexpr std::wstring_view work_prefix =
+#include "../../../tests/tools/native/cleanup_work_root.h"
+    L"\\";
+static_assert(work_prefix.size() > 9 && work_prefix.substr(0, 3) == L"D:\\" &&
+              work_prefix.substr(work_prefix.size() - 6) == L"_work\\",
+              "Invalid acceptance work directory.");
 static_assert(acceptance_root.substr(0, work_prefix.size()) == work_prefix &&
-              acceptance_root.size() > work_prefix.size(), "Acceptance cleanup must use an owned D-drive work root.");
+              acceptance_root.size() > work_prefix.size() &&
+              acceptance_root.find(L'/') == std::wstring_view::npos &&
+              acceptance_root.find(L"\\..\\") == std::wstring_view::npos &&
+              acceptance_root.substr(acceptance_root.size() - 3) != L"\\..",
+              "Acceptance cleanup must use an owned D-drive work root.");
 #pragma message("Cangoo cleanup: ACCEPTANCE ONLY, fixed D-drive roots")
 #endif
 

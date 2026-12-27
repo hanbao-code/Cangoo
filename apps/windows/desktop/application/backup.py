@@ -301,6 +301,10 @@ class BackupController:
         return previous.info() if previous else {"selectionTicket": "", "passwordCount": 0, "noteCount": 0}
 
     def export_choice(self, page_epoch: int, session_epoch: int, scope: str):
+        # 选择未结束时，旧范围只供取消后恢复，不能据此写文件或生成发送快照。
+        if any(not item.confirmed and (item.page_epoch, item.session_epoch) == (page_epoch, session_epoch)
+               for item in self._export_selections.values()):
+            raise BackupRejected("REQUEST_BUSY")
         if scope in {"ALL", "PASSWORDS", "NOTES"}:
             return scope, None
         if scope != "CUSTOM":

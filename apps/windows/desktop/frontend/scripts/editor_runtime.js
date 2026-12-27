@@ -21,6 +21,7 @@
   });
   const state = {
     bridge: null, instanceId: '', ready: false, busy: false, dirty: false, dirtySent: null,
+    reloadRequired: false,
     original: null, mode: 'EDIT', editLeaseId: '', generatedLeaseId: '', editDomLeaseActive: false, generatedDomLeaseActive: false, editDomExpiresAt: 0, generatedDomExpiresAt: 0, reads: new Map(), pending: new Map(), totpAction: 'KEEP', hasTotp: false, recoveryAction: 'KEEP', recoveryCount: 0, recoveryConfirmed: false,
     generator: {length: 24, useLower: true, useUpper: true, useDigits: true, useSymbols: true, avoidAmbiguous: false}, reload: null, initialized: false, presented: false, generateAfterOpenRequested: false, generateAfterOpenConsumed: false, language: 'zh', errorKey: '', errorArgs: {}, statusKey: '', statusArgs: {}, totpHintKey: 'totp_keep',
   };
@@ -47,7 +48,12 @@
   function setBusy(busy, key = '', args = {}) {
     state.busy = busy;
     $('editor-app').dataset.busy = String(busy);
-    for (const id of Object.values(FIELDS).concat(['editor-favorite', 'editor-totp', 'editor-save', 'editor-cancel', 'editor-generate', 'editor-toggle-password', 'editor-totp-remove', 'editor-recovery', 'editor-recovery-remove'])) $(id).disabled = busy;
+    for (const id of Object.values(FIELDS).concat(['editor-favorite', 'editor-totp', 'editor-cancel', 'editor-toggle-password', 'editor-totp-remove', 'editor-recovery', 'editor-recovery-remove'])) $(id).disabled = busy;
+    $('editor-generate').disabled = busy || !state.ready;
+    $('editor-save').disabled = busy || state.reloadRequired || !state.ready || !state.original;
+    $('editor-save').hidden = state.reloadRequired;
+    $('editor-reload').disabled = busy || !state.reloadRequired;
+    $('editor-reload').hidden = !state.reloadRequired;
     if (key || !busy) setStatus(key, args);
   }
   function error(key = '', args = {}) { state.errorKey = key; state.errorArgs = args; text('editor-error', key ? message(key, args) : ''); $('editor-feedback')?.classList.toggle('has-error', Boolean(key)); }
@@ -85,6 +91,7 @@
     return snapshot;
   }
   function scrub() {
+    state.reloadRequired = false;
     for (const id of Object.values(FIELDS)) $(id).value = '';
     $('editor-totp').value = ''; $('editor-recovery').value = '';
     state.reads.forEach((read) => { read.chunks.fill(''); if (read.readId) state.bridge?.releaseFieldReadV1(actionId(), read.readId, () => {}); });
@@ -159,7 +166,7 @@
     if (read.readId) state.bridge?.releaseFieldReadV1(actionId(), read.readId, () => {});
     if (!success) {
       read.chunks.fill('');
-      if (read.reload) { abortReload(read.reload, 'read_failed'); return; }
+      if (read.reload) { abortReload(read.reload); return; }
       state.reads.clear();
       $(FIELDS[read.field]).value = ''; state.ready = false; setBusy(false); error(code === 'OK' ? '' : 'read_failed'); present(); return;
     }
@@ -196,7 +203,7 @@
     for (const field of Object.keys(FIELDS)) $(FIELDS[field]).value = initial[field.toLowerCase()];
     setFavorite(initial.favorite);
     $('editor-totp-remove').hidden = initial.mode === 'CREATE' || !state.hasTotp;
-    applyProjection({theme: document.documentElement.dataset.pdmEditorTheme, language: state.language, fontScale: document.documentElement.dataset.pdmEditorFont, generator: state.generator});
+    refreshProjection();
     if (!initial.longFields.length) { captureOriginal(); setBusy(false); present(); flushGenerateAfterOpen(); }
     else { setStatus('reading'); startReads(initial.longFields); }
   }
@@ -246,7 +253,7 @@
     if (!reload?.values) return;
     for (const field of Object.keys(FIELDS)) reload.values[field] = '';
   }
-  function abortReload(reload, errorKey = 'reload_failed') {
+  function abortReload(reload) {
     if (state.reload !== reload) return;
     for (const [field, read] of [...state.reads]) {
       if (read.reload !== reload) continue;
@@ -254,8 +261,8 @@
       if (read.readId) state.bridge?.releaseFieldReadV1(actionId(), read.readId, () => {});
     }
     clearLease(reload.leaseId, 'lease_released');
-    clearReloadValues(reload); state.reload = null; state.ready = false;
-    setBusy(false); error(errorKey);
+    clearReloadValues(reload); state.reload = null;
+    reloadFailed();
   }
   function commitReload(reload) {
     if (state.reload !== reload) return;
@@ -282,12 +289,25 @@
     if (state.editLeaseId && state.editLeaseId !== reload.leaseId) releaseNativeLease(state.editLeaseId);
     state.generatedLeaseId = ''; state.generatedDomExpiresAt = 0;
     state.editLeaseId = reload.leaseId; state.editDomLeaseActive = true; state.editDomExpiresAt = reload.expiresAt;
+    // 新版密码不能沿用旧稿的明文显示状态。
+    $('editor-password').type = 'password';
+    $('editor-toggle-password').innerHTML = passwordIcon(false);
     for (const field of Object.keys(FIELDS)) $(FIELDS[field]).value = reload.values[field];
     setFavorite(reload.favorite); state.hasTotp = reload.hasTotp; state.recoveryCount = reload.recoveryCount;
     $('editor-recovery').value = '';
     $('editor-totp').value = ''; $('editor-totp-remove').hidden = !state.hasTotp;
-    clearReloadValues(reload); state.reload = null; state.ready = true;
+    state.totpHintKey = state.hasTotp ? 'totp_keep' : 'totp_none';
+    clearReloadValues(reload); state.reload = null; state.ready = true; state.reloadRequired = false;
     captureOriginal(); setBusy(false); error('');
+    refreshProjection();
+  }
+  function reloadFailed(code) {
+    if (code === 'NOT_FOUND') {
+      state.reloadRequired = false;
+      state.ready = false;
+    }
+    setBusy(false);
+    error(code === 'CANCELLED' ? 'reload_cancelled' : code === 'NOT_FOUND' ? 'record_missing' : 'reload_failed');
   }
   function onReload(action, instanceId, code, _argument, _retry, result) {
     if (state.pending.get(action) !== 'reloadLatestV1' || instanceId !== state.instanceId) {
@@ -295,16 +315,12 @@
       return;
     }
     state.pending.delete(action);
-    if (code !== 'OK') {
-      setBusy(false); state.ready = code !== 'NOT_FOUND';
-      error(code === 'CANCELLED' ? 'reload_cancelled' : code === 'NOT_FOUND' ? 'record_missing' : 'reload_failed');
-      return;
-    }
+    if (code !== 'OK') { reloadFailed(code); return; }
     const initial = normalizeInitial(result);
-    if (!initial) { if (result) result.password = ''; setBusy(false); state.ready = false; error('reload_failed'); return; }
+    if (initial?.mode !== 'EDIT') { if (result) result.password = ''; reloadFailed(); return; }
     const probe = document.createElement('input');
     if (!bindLeaseTo(initial.editLeaseId, 'EDITOR', initial.expiresInMs, [probe])) {
-      result.password = ''; releaseNativeLease(initial.editLeaseId); setBusy(false); state.ready = false; error('reload_failed'); return;
+      result.password = ''; releaseNativeLease(initial.editLeaseId); reloadFailed(); return;
     }
     const reload = {
       leaseId: initial.editLeaseId,
@@ -319,21 +335,30 @@
     if (!initial.longFields.length) commitReload(reload);
     else { setStatus('reading'); startReads(initial.longFields, reload); }
   }
-  function reloadLatest() {
-    state.ready = false; setBusy(true, 'reloading');
-    call('reloadLatestV1', [], () => { state.ready = true; setBusy(false); error('reload_failed'); });
+  function reloadLatest(firstAttempt = false) {
+    if (!state.reloadRequired || state.busy || !state.original || state.mode !== 'EDIT') return;
+    error(firstAttempt ? 'conflict' : '');
+    setBusy(true, 'reloading');
+    call('reloadLatestV1', [], reloadFailed);
+  }
+  function handleVersionConflict() {
+    // 旧授权已消耗。只有用户确认、完整读取并绑定新版后，才允许再次保存。
+    state.reloadRequired = true;
+    state.recoveryConfirmed = false;
+    reloadLatest(true);
   }
   function onSaved(action, instanceId, code, argument, retry, result) {
     if (state.pending.get(action) !== 'savePasswordV1' || instanceId !== state.instanceId) return;
     state.pending.delete(action); setBusy(false);
     if (code === 'OK') { scrub(); return; }
-    if (code === 'REVISION_CONFLICT') { error('conflict'); reloadLatest(); }
-    else if (code === 'PLATFORM_CONFLICT') error('platform_conflict');
+    if (code === 'REVISION_CONFLICT') { handleVersionConflict(); return; }
+    if (code === 'NOT_FOUND') { reloadFailed(code); return; }
+    if (code === 'PLATFORM_CONFLICT') error('platform_conflict');
     else if (code.startsWith('RECOVERY_CODES_')) { error('recovery_failure'); $('editor-recovery').focus(); }
     else if (code === 'INVALID_ARGUMENT' && argument >= 1) error('invalid_input');
     else error('save_failed');
     if (retry > 0) setStatus('retry', {seconds: Math.ceil(retry / 1000)});
-    if (!['REVISION_CONFLICT', 'NOT_FOUND', 'SESSION_REQUIRED', 'STALE_SESSION', 'STALE_PAGE'].includes(code)) reauthorize();
+    if (!['SESSION_REQUIRED', 'STALE_SESSION', 'STALE_PAGE'].includes(code)) reauthorize();
     void result;
   }
   function onCreated(action, instanceId, code, argument, retry, result) {
@@ -353,7 +378,14 @@
       [...state.pending.values()].includes('reauthorizeV1')
     ) return;
     setBusy(true, 'reauthorizing');
-    call('reauthorizeV1', [], () => { setBusy(false); error('reauthorize_failed'); });
+    call('reauthorizeV1', [], reauthorizationFailed);
+  }
+  function reauthorizationFailed() {
+    // 请求被拒绝或原生读取失败都没有新授权。保留输入，禁止再次提交旧稿。
+    state.ready = false;
+    state.recoveryConfirmed = false;
+    setBusy(false);
+    error('reauthorize_failed');
   }
   function onReauthorized(action, instanceId, code, _argument, _retry, result) {
     if (state.pending.get(action) !== 'reauthorizeV1' || instanceId !== state.instanceId) {
@@ -362,8 +394,10 @@
     }
     state.pending.delete(action);
     if (result) { result.password = ''; result.account = ''; result.notes = ''; }
+    if (code === 'NOT_FOUND') { reloadFailed(code); return; }
+    if (code !== 'OK' && code !== 'REVISION_CONFLICT') { reauthorizationFailed(); return; }
     setBusy(false);
-    if (code !== 'OK') error('reauthorize_failed');
+    if (code === 'REVISION_CONFLICT') handleVersionConflict();
   }
   function onGeneric(method) { return (action, instanceId, code) => { if (state.pending.get(action) === method && instanceId === state.instanceId) state.pending.delete(action); if (code !== 'OK') error('operation_failed'); }; }
   function updateRecoveryHint() {
@@ -401,7 +435,7 @@
     updateRecoveryHint(); updateDirty();
   }
   function save() {
-    if (!state.ready || state.busy || !state.original || state.reads.size) return;
+    if (!state.ready || state.busy || state.reloadRequired || !state.original || state.reads.size) return;
     const current = values();
     if (!current.PLATFORM.trim()) { error('platform_required'); $('editor-platform').focus(); return; }
     for (const field of Object.keys(FIELDS)) if ((state.mode === 'CREATE' || current[field] !== state.original[field]) && !fits(field, current[field])) { error('field_limit'); $(FIELDS[field]).focus(); return; }
@@ -435,6 +469,9 @@
   }
   function close() { if (!state.busy) state.bridge?.requestCloseV1(); }
   function toggleTotp() { state.totpAction = state.totpAction === 'CLEAR' ? 'KEEP' : 'CLEAR'; state.totpHintKey = state.totpAction === 'CLEAR' ? 'totp_clear' : 'totp_keep'; $('editor-totp').value = ''; text('editor-totp-hint', message(state.totpHintKey)); updateDirty(); }
+  function refreshProjection() {
+    applyProjection({theme: document.documentElement.dataset.pdmEditorTheme, language: state.language, fontScale: document.documentElement.dataset.pdmEditorFont, generator: state.generator});
+  }
   function applyProjection(projectionOrTheme = {}, languageValue = 'ZH', fontValue = '100', generatorOptions = {}) {
     const projection = typeof projectionOrTheme === 'object' ? projectionOrTheme : {theme: projectionOrTheme, language: languageValue, fontScale: fontValue, generator: generatorOptions};
     const theme = projection.theme === 'LIGHT' ? 'LIGHT' : 'DARK';
@@ -448,6 +485,7 @@
       ? {create: 'Add password', edit: 'Edit password', platform: 'Platform', account: 'Account', password: 'Password', generate: 'Generate password', notes: 'Notes', totp: 'One-time password secret', favorite: 'Favorite', cancel: 'Cancel', save: 'Save', remove: 'Remove existing secret', reveal: 'Show password', conceal: 'Hide password'}
       : {create: '新增密码', edit: '编辑密码', platform: '平台', account: '账号', password: '密码', generate: '生成密码', notes: '备注', totp: '动态验证码密钥', favorite: '收藏', cancel: '取消', save: '保存', remove: '移除现有密钥', reveal: '显示密码', conceal: '隐藏密码'};
     for (const [id, value] of Object.entries({ 'editor-title': state.mode === 'CREATE' ? labels.create : labels.edit, 'label-platform': labels.platform, 'label-account': labels.account, 'label-password': labels.password, 'label-notes': labels.notes, 'label-totp': labels.totp, 'label-favorite': labels.favorite, 'editor-cancel': labels.cancel, 'editor-save': labels.save, 'editor-totp-remove': labels.remove })) text(id, value);
+    text('editor-reload', language === 'en' ? 'Load latest' : '加载最新内容');
     text('label-recovery', message('recovery_label')); text('editor-recovery-backup', message('recovery_backup')); updateRecoveryHint();
     const revealed = $('editor-password').type === 'text';
     $('editor-toggle-password')?.setAttribute('aria-label', revealed ? labels.conceal : labels.reveal);
@@ -475,9 +513,10 @@
   $('editor-totp').addEventListener('input', () => { state.totpAction = $('editor-totp').value.trim() ? 'REPLACE' : 'KEEP'; updateDirty(); });
   $('editor-favorite').addEventListener('click', () => { if (state.busy) return; setFavorite(!values().favorite); updateDirty(); });
   $('editor-form').addEventListener('submit', (event) => { event.preventDefault(); save(); });
+  $('editor-reload').addEventListener('click', () => reloadLatest());
   $('editor-generate').addEventListener('click', generate); $('editor-cancel').addEventListener('click', close);
   $('editor-totp-remove').addEventListener('click', toggleTotp);
-  $('editor-toggle-password').addEventListener('click', () => { const input = $('editor-password'); input.type = input.type === 'password' ? 'text' : 'password'; $('editor-toggle-password').innerHTML = passwordIcon(input.type === 'text'); applyProjection({theme: document.documentElement.dataset.pdmEditorTheme, language: state.language, fontScale: document.documentElement.dataset.pdmEditorFont, generator: state.generator}); });
+  $('editor-toggle-password').addEventListener('click', () => { const input = $('editor-password'); input.type = input.type === 'password' ? 'text' : 'password'; $('editor-toggle-password').innerHTML = passwordIcon(input.type === 'text'); refreshProjection(); });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || !event.isTrusted || event.defaultPrevented || event.isComposing || event.keyCode === 229 || state.busy) return;
     event.preventDefault(); close();
