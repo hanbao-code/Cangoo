@@ -13,7 +13,8 @@ var
   ParentFolderEdit: TNewEdit;
   StartMenuChoice, DesktopChoice: TNewCheckBox;
   UninstallButton: TNewButton;
-  InstallMutex, UninstallMutex: NativeInt;
+  WizardClaim, UserClaim, MachineClaim, OriginalFolder, FolderClaim, FolderMarker, LegacyFence: NativeInt;
+  RegistrationStamp, OtherStamp: Int64;
   SetupOperation, InstalledVersion, MaintenanceFolder: String;
   UpdateOnly: String;
   ForegroundAtStart: HWND;
@@ -32,10 +33,28 @@ function CloseFile(Handle: NativeInt): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 function ReplaceFile(Source, Dest: String; Flags: LongWord): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
-function AcquireMutex(Security: NativeInt; InitialOwner: Boolean; Name: String): NativeInt;
-  external 'CreateMutexW@kernel32.dll stdcall';
-function LastWinError: LongWord;
-  external 'GetLastError@kernel32.dll stdcall';
+function CloseClaim(Handle: NativeInt; Flags: LongWord): Boolean;
+  external 'ClosePrivateNamespace@kernel32.dll stdcall';
+function SetupClaim(Name: String; Machine: Integer; var Claim: NativeInt): LongWord;
+  external 'CangooInnoClaim@files:cangoo_inno_support.dll stdcall setuponly';
+function UninstallClaim(Name: String; Machine: Integer; var Claim: NativeInt): LongWord;
+  external 'CangooInnoClaim@{tmp}\cangoo_inno_support.dll stdcall delayload uninstallonly';
+function ProtectLegacy(Name: String; Machine: Integer): NativeInt;
+  external 'CangooInnoLegacyFence@files:cangoo_inno_support.dll stdcall setuponly';
+function SetupRegistration(Machine: Integer; Subkey: String): Int64;
+  external 'CangooInnoRegistration@files:cangoo_inno_support.dll stdcall setuponly';
+function UninstallRegistration(Machine: Integer; Subkey: String): Int64;
+  external 'CangooInnoRegistration@{tmp}\cangoo_inno_support.dll stdcall delayload uninstallonly';
+function PersonalMode(Installed: String): Integer;
+  external 'CangooInnoPersonalMode@files:cangoo_inno_support.dll stdcall setuponly';
+function SetupFolderHandle(Path: String; Mode: LongWord; Original: NativeInt; var Folder: NativeInt): LongWord;
+  external 'CangooInnoFolderHandle@files:cangoo_inno_support.dll stdcall setuponly';
+function UninstallFolderHandle(Path: String; Mode: LongWord; Original: NativeInt; var Folder: NativeInt): LongWord;
+  external 'CangooInnoFolderHandle@{tmp}\cangoo_inno_support.dll stdcall delayload uninstallonly';
+function SetupMarker(Path: String; var Marker: NativeInt): LongWord;
+  external 'CangooInnoMarker@files:cangoo_inno_support.dll stdcall setuponly';
+function UninstallMarker(Path: String; var Marker: NativeInt): LongWord;
+  external 'CangooInnoMarker@{tmp}\cangoo_inno_support.dll stdcall delayload uninstallonly';
 function CurrentForeground: HWND;
   external 'GetForegroundWindow@user32.dll stdcall setuponly';
 function RequestForeground(Window: HWND): Boolean;
@@ -54,7 +73,7 @@ procedure NativeServiceUpdate(Window, CancelButton: HWND);
 
 procedure ServiceUpdate;
 begin
-  if (UpdateOnly = '') or ServingUpdate then Exit;
+  if (UpdateDetail = nil) or ServingUpdate then Exit;
   ServingUpdate := True;
   try NativeServiceUpdate(WizardForm.Handle, WizardForm.CancelButton.Handle);
   finally ServingUpdate := False; end;
@@ -211,7 +230,7 @@ end;
 
 procedure RecoverPrevious;
 var State, Name, Hash, Backup, Target, Temp: String;
-  Lines: TArrayOfString; I, Separator: Integer;
+  Lines: TArrayOfString; I, Separator, Total: Integer;
 begin
   if not DirExists(RecoveryFolder) then Exit;
   State := ReadState;
@@ -220,8 +239,30 @@ begin
     Require(LoadStringsFromFile(RecoveryFolder + '\journal', Lines));
     Require((GetArrayLength(Lines) > 0) and (GetArrayLength(Lines) <= 10000));
     Require(Lines[0] = RecoveryHeader + ' {#AppId}');
+    Total := GetArrayLength(Lines) - 1;
+    // 用户在写入中取消时，安装引擎回滚后仍要核对和恢复原文件。此时向导可能仍在前台。
+    if UpdateDetail <> nil then begin
+      WizardForm.PageNameLabel.Caption := CustomMessage('Recovering');
+      if WizardForm.CurPageID = wpInstalling then begin
+        UpdateDetail.Parent := WizardForm.InstallingPage;
+        UpdateDetail.Top := WizardForm.StatusLabel.Top;
+        WizardForm.ProgressGauge.Visible := False;
+      end else if OwnTransaction and (WizardForm.CurPageID = wpPreparing) then begin
+        // 准备失败的说明已由用户确认，恢复进度不能覆盖在原来的错误图标和文字上。
+        WizardForm.PreparingErrorBitmapImage.Visible := False;
+        WizardForm.PreparingLabel.Visible := False;
+        WizardForm.PreparingMemo.Visible := False;
+        WizardForm.PreparingYesRadio.Visible := False;
+        WizardForm.PreparingNoRadio.Visible := False;
+      end;
+      if OwnTransaction then begin
+        WizardForm.BackButton.Enabled := False;
+        WizardForm.CancelButton.Enabled := False;
+      end;
+    end;
     // 完整校验先于任何恢复写入；恢复过程中始终保留原备份。
-    for I := 1 to GetArrayLength(Lines) - 1 do begin
+    UpdateFileCount('CheckingBackup', 0, Total, False);
+    for I := 1 to Total do begin
       Separator := Pos('|', Lines[I]);
       Require(Separator > 1);
       Hash := Copy(Lines[I], 1, Separator - 1);
@@ -233,8 +274,10 @@ begin
       Require(not DirExists(AppFolder + '\' + Name));
       if Hash <> '-' then Require((Length(Hash) = 64) and FileExists(Backup) and
         (CompareText(GetSHA256OfFile(Backup), Hash) = 0));
+      UpdateFileCount('CheckingBackup', I, Total, False);
     end;
-    for I := 1 to GetArrayLength(Lines) - 1 do begin
+    UpdateFileCount('RestoringProgram', 0, Total, False);
+    for I := 1 to Total do begin
       Separator := Pos('|', Lines[I]);
       Hash := Copy(Lines[I], 1, Separator - 1);
       Name := Copy(Lines[I], Separator + 1, MaxInt);
@@ -244,14 +287,18 @@ begin
         if FileExists(Target) then Require(DeleteFile(Target));
       end else if not FileExists(Target) or
         (CompareText(GetSHA256OfFile(Target), Hash) <> 0) then begin
+        ServiceUpdate;
         Temp := RecoveryFolder + '\restore.tmp';
         Require(ForceDirectories(ExtractFileDir(Target)));
         Require(FileCopy(RecoveryFolder + '\copies\' + Name, Temp, False));
         SyncFile(Temp);
+        ServiceUpdate;
         Require(CompareText(GetSHA256OfFile(Temp), Hash) = 0);
+        ServiceUpdate;
         Require(ReplaceFile(Temp, Target, 9));
         Require(CompareText(GetSHA256OfFile(Target), Hash) = 0);
       end;
+      UpdateFileCount('RestoringProgram', I, Total, False);
     end;
     WriteState('RECOVERED');
     Log('CANGOO_PROGRAM_RECOVERED');
@@ -420,18 +467,137 @@ begin
   if IsAdminInstallMode then Result := HKLM64 else Result := HKCU64;
 end;
 
+procedure ClaimScope(Suffix: String; Machine: Boolean; var Claim: NativeInt);
+var Name: String; Status: LongWord;
+begin
+  Name := '{#AppId}.' + Suffix;
+  if Machine then Name := Name + '.Machine' else Name := Name + '.User';
+  if IsUninstaller then Status := UninstallClaim(Name, Ord(Machine), Claim)
+  else Status := SetupClaim(Name, Ord(Machine), Claim);
+  if Status = 183 then RaiseException(CustomMessage('BusySetup'));
+  if (Status <> 0) or (Claim = 0) then RaiseException(CustomMessage('MaintenanceDenied'));
+end;
+
+procedure ReleaseClaim(var Claim: NativeInt);
+begin
+  if Claim <> 0 then CloseClaim(Claim, 1);
+  Claim := 0;
+end;
+
+procedure ReleaseWrite;
+begin
+  if FolderMarker <> 0 then CloseFile(FolderMarker);
+  FolderMarker := 0;
+  if FolderClaim <> 0 then CloseFile(FolderClaim);
+  FolderClaim := 0;
+  if LegacyFence <> 0 then CloseFile(LegacyFence);
+  LegacyFence := 0;
+  ReleaseClaim(MachineClaim);
+  ReleaseClaim(UserClaim);
+end;
+
+procedure ClaimWrite;
+begin
+  // 同账号的两种范围不能同时提交；不同管理员维护整机安装也要互斥。
+  ClaimScope('Write', False, UserClaim);
+  if IsAdminInstallMode then ClaimScope('Write', True, MachineClaim);
+end;
+
+function FolderHandle(Path: String; Mode: LongWord; Original: NativeInt): NativeInt;
+var Status: LongWord;
+begin
+  Result := 0;
+  if IsUninstaller then Status := UninstallFolderHandle(Path, Mode, Original, Result)
+  else Status := SetupFolderHandle(Path, Mode, Original, Result);
+  if (Status = 0) and (Result <> 0) then Exit;
+  if (Status = 2) or (Status = 3) then begin
+    // 原目录在打开向导时就已缺失，仍可以修复。之后出现或消失均需重开。
+    if (Mode = 0) and (Original = 0) then Exit;
+    RaiseException(CustomMessage('MaintenanceChanged'));
+  end;
+  if Status = 1006 then RaiseException(CustomMessage('MaintenanceChanged'));
+  if Status = 32 then RaiseException(CustomMessage('FolderBusy'));
+  RaiseException(CustomMessage('MaintenanceDenied'));
+end;
+
+procedure BeginFolderWrite;
+var Path: String; Status: LongWord;
+begin
+  FolderClaim := FolderHandle(AppFolder, 1, OriginalFolder);
+  Path := AppFolder + '\.cangoo-maintenance';
+  if IsUninstaller then Status := UninstallMarker(Path, FolderMarker)
+  else Status := SetupMarker(Path, FolderMarker);
+  if Status = 32 then RaiseException(CustomMessage('FolderBusy'));
+  if Status = 80 then RaiseException(CustomMessage('MarkerConflict'));
+  if (Status <> 0) or (FolderMarker = 0) then RaiseException(CustomMessage('MaintenanceDenied'));
+end;
+
+procedure CheckOriginalFolder;
+var Current: NativeInt;
+begin
+  if MaintenanceFolder = '' then Exit;
+  Current := FolderHandle(MaintenanceFolder, 0, OriginalFolder);
+  if Current <> 0 then CloseFile(Current);
+  if (OriginalFolder = 0) and (Current <> 0) then RaiseException(CustomMessage('MaintenanceChanged'));
+end;
+
+function Registration(Machine: Boolean): Int64;
+begin
+  if IsUninstaller then Result := UninstallRegistration(Ord(Machine), UninstallKey)
+  else Result := SetupRegistration(Ord(Machine), UninstallKey);
+  if Result < 0 then RaiseException(CustomMessage('MaintenanceDenied'));
+end;
+
+procedure CheckRegistration;
+var Folder, Version: String;
+begin
+  // 不用后来读到的值改写向导。首装变维护、维护变首装、重装同版本都要重开。
+  if (Registration(IsAdminInstallMode) <> RegistrationStamp) or
+     (Registration(not IsAdminInstallMode) <> OtherStamp) or
+     ((RegistrationStamp > 0) and (
+       not RegQueryStringValue(ScopeKey, UninstallKey, 'DisplayVersion', Version) or
+       (Version <> InstalledVersion) or
+       not RegQueryStringValue(ScopeKey, UninstallKey, 'InstallLocation', Folder) or
+       (CompareText(RemoveBackslashUnlessRoot(Folder), MaintenanceFolder) <> 0))) then begin
+    if UpdateOnly <> '' then RaiseException(CustomMessage('UpdateChanged'));
+    RaiseException(CustomMessage('MaintenanceChanged'));
+  end;
+end;
+
+procedure CheckPersonalMode;
+var Status: Integer;
+begin
+  if IsAdminInstallMode then Exit;
+  Status := PersonalMode(MaintenanceFolder);
+  if Status = 1 then RaiseException(CustomMessage('NormalLaunch'));
+  if Status <> 0 then RaiseException(CustomMessage('MaintenanceDenied'));
+end;
+
 function ProgramFolder(Path: String): String;
 begin
   Result := AddBackslash(RemoveBackslashUnlessRoot(Path)) + 'Cangoo';
 end;
+
+procedure CheckOldWriter; forward;
 
 procedure ValidateProgramFolder(Path, Installed: String);
 var Status: Integer;
 begin
   Status := NativeFolder(Path, Installed, Ord(IsAdminInstallMode));
   if Status = 0 then Exit;
+  if Status = 6 then RaiseException(CustomMessage('FolderBusy'));
+  if Status = 7 then RaiseException(CustomMessage('OriginalWriteDenied'));
   if Status = 4 then RaiseException(CustomMessage('ChangeScope'));
-  if Status = 3 then RaiseException(CustomMessage('UnsafeFolder'));
+  if Status = 3 then begin
+    // 整机版在向导显示前逐个打开已有文件。旧卸载器可能正占用其中一个，
+    // 此时尚未进入 PrepareToInstall，不能把已登记目录当成首装时的非空目录。
+    if (RegistrationStamp > 0) and (Installed <> '') then begin
+      if not DirExists(Path) then RaiseException(CustomMessage('InvalidInstallRegistration'));
+      CheckOldWriter;
+      RaiseException(CustomMessage('FolderBusy'));
+    end;
+    RaiseException(CustomMessage('UnsafeFolder'));
+  end;
   if IsAdminInstallMode then RaiseException(CustomMessage('InvalidMachineFolder'));
   RaiseException(CustomMessage('InvalidInstallFolder'));
 end;
@@ -471,7 +637,6 @@ end;
 procedure CheckInstalledVersion(Key: Integer);
 var Installed, Incoming: TInstallVersion; I: Integer;
 begin
-  if not RegKeyExists(Key, UninstallKey) then Exit;
   if not RegQueryStringValue(Key, UninstallKey, 'DisplayVersion', InstalledVersion) or
     not ParseInstallVersion(InstalledVersion, Installed) or
     not ParseInstallVersion('{#AppVersion}', Incoming) then
@@ -481,6 +646,23 @@ begin
     if Installed[I] > Incoming[I] then RaiseException(CustomMessage('DowngradeBlocked'));
     if Installed[I] < Incoming[I] then begin SetupOperation := 'Update'; Exit; end;
   end;
+end;
+
+procedure CheckOldWriter;
+var Version: TInstallVersion; Old: Boolean;
+begin
+  if LegacyFence <> 0 then Exit;
+  // 这些已发行版本只认识旧的整机写入标记。一旦双方均为新版本，旧名称不再决定维护资格。
+  Old := RegistrationStamp = 0;
+  if not Old then begin
+    if not ParseInstallVersion(InstalledVersion, Version) then
+      RaiseException(CustomMessage('InvalidInstallRegistration'));
+    Old := (Version[0] < 1) or ((Version[0] = 1) and
+      ((Version[1] < 2) or ((Version[1] = 2) and (Version[2] <= 1))));
+  end;
+  if not Old and not DirExists(RecoveryFolder) then Exit;
+  LegacyFence := ProtectLegacy('Global\{#AppId}.Setup', Ord(IsAdminInstallMode));
+  if LegacyFence = 0 then RaiseException(CustomMessage('LegacyBusy'));
 end;
 
 // 应用内更新的参数只能收紧原有维护条件，不能指定新目录、降级或取得卸载权限。
@@ -527,14 +709,25 @@ begin
     end;
   end;
   try
-    CheckLegacyMsi;
-    if RegKeyExists(ScopeKey, UninstallKey) then begin
-      if not RegQueryStringValue(ScopeKey, UninstallKey, 'InstallLocation', MaintenanceFolder) or
-        (MaintenanceFolder = '') then RaiseException(CustomMessage('InvalidInstallRegistration'));
-      CheckInstalledVersion(ScopeKey);
-      ValidateProgramFolder(MaintenanceFolder, MaintenanceFolder);
-    end;
-    CheckUpdateOnly(MaintenanceFolder);
+    ClaimScope('Wizard', IsAdminInstallMode, WizardClaim);
+    try
+      ClaimWrite;
+      CheckLegacyMsi;
+      RegistrationStamp := Registration(IsAdminInstallMode);
+      OtherStamp := Registration(not IsAdminInstallMode);
+      if RegistrationStamp > 0 then begin
+        if not RegQueryStringValue(ScopeKey, UninstallKey, 'InstallLocation', MaintenanceFolder) or
+          (MaintenanceFolder = '') then RaiseException(CustomMessage('InvalidInstallRegistration'));
+        MaintenanceFolder := RemoveBackslashUnlessRoot(MaintenanceFolder);
+        CheckInstalledVersion(ScopeKey);
+        ValidateProgramFolder(MaintenanceFolder, MaintenanceFolder);
+        OriginalFolder := FolderHandle(MaintenanceFolder, 0, 0);
+      end;
+      CheckUpdateOnly(MaintenanceFolder);
+      if (OtherStamp > 0) and (RegistrationStamp = 0) then RaiseException(CustomMessage('ChangeScope'));
+      CheckPersonalMode;
+      CheckRegistration;
+    finally ReleaseWrite; end;
   except
     SuppressibleMsgBox(GetExceptionMessage, mbError, MB_OK, IDOK);
     Exit;
@@ -561,6 +754,27 @@ var ExitCode: Integer;
 begin
   UninstallButton.Enabled := False;
   WizardForm.NextButton.Enabled := False;
+  try
+    try
+      ClaimWrite;
+      CheckRegistration;
+      AppFolder := MaintenanceFolder;
+      RecoveryFolder := AppFolder + '\' + RecoveryDirectory;
+      CheckOldWriter;
+      ValidateProgramFolder(MaintenanceFolder, MaintenanceFolder);
+      CheckPersonalMode;
+      CheckPath(AddBackslash(MaintenanceFolder) + 'unins000.exe');
+      CheckRegistration;
+      CheckOriginalFolder;
+    finally
+      // 子卸载器自己取得写入资格。保留向导资格，避免另一份新向导插队。
+      ReleaseWrite;
+    end;
+  except
+    MsgBox(GetExceptionMessage, mbError, MB_OK);
+    WizardForm.Close;
+    Exit;
+  end;
   if not Exec(AddBackslash(MaintenanceFolder) + 'unins000.exe', '', '', SW_SHOWNORMAL,
     ewWaitUntilTerminated, ExitCode) then begin
     Log('CANGOO_MAINTENANCE_UNINSTALL_START_FAILED: ' + IntToStr(ExitCode));
@@ -590,6 +804,8 @@ begin
     end;
     UpdateTaskbarBound := SetUpdateTaskbar(WizardForm.Handle, '{#AppId}.Update');
     if not UpdateTaskbarBound then Log('CANGOO_UPDATE_TASKBAR_UNAVAILABLE');
+  end;
+  if (UpdateOnly <> '') or (MaintenanceFolder <> '') then begin
     UpdateDetail := TNewStaticText.Create(WizardForm);
     UpdateDetail.Parent := WizardForm.PreparingPage;
     UpdateDetail.AutoSize := False;
@@ -800,7 +1016,7 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Existing, Probe, ValidationKnown: String; CurrentKey, OtherKey, ProbeResult: Integer;
+var Existing, Probe, ValidationKnown: String; ProbeResult: Integer;
 begin
   // /SILENT 在进入准备阶段时才显示进度窗。只在用户未切到其他窗口时请求一次。
   if (UpdateOnly <> '') and (ForegroundAtStart <> 0) then begin
@@ -814,28 +1030,17 @@ begin
   FailureMessage := 'StateUnknown';
   try
     if UpdateDetail <> nil then UpdateDetail.Visible := True;
-    if InstallMutex = 0 then begin
-      InstallMutex := AcquireMutex(0, False, 'Global\{#AppId}.Setup');
-      if (InstallMutex = 0) or (LastWinError = 183) then begin
-        if InstallMutex <> 0 then CloseFile(InstallMutex);
-        InstallMutex := 0;
-        RaiseException(CustomMessage('BusySetup'));
-      end;
-    end;
+    if OwnTransaction then RaiseException(CustomMessage('OperationStopped'));
+    ClaimWrite;
     AppFolder := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
     RecoveryFolder := AppFolder + '\' + RecoveryDirectory;
     CheckPath(AppFolder);
-    if IsAdminInstallMode then begin CurrentKey := HKLM64; OtherKey := HKCU64; end
-    else begin CurrentKey := HKCU64; OtherKey := HKLM64; end;
-    if RegKeyExists(CurrentKey, UninstallKey) then begin
-      if not RegQueryStringValue(CurrentKey, UninstallKey, 'InstallLocation', Existing) or
-        (Existing = '') then RaiseException(CustomMessage('InvalidInstallRegistration'));
-      CheckInstalledVersion(CurrentKey);
-    end;
-    // 在安装互斥锁内重新读取。用户拒绝授权、登记已消失或版本被另一实例改变时不能首装或修复。
+    CheckRegistration;
+    CheckOldWriter;
+    CheckOriginalFolder;
+    Existing := MaintenanceFolder;
     CheckUpdateOnly(Existing);
-    if RegKeyExists(OtherKey, UninstallKey) or ((Existing <> '') and
-      (CompareText(RemoveBackslashUnlessRoot(Existing), AppFolder) <> 0)) then
+    if (OtherStamp > 0) or ((Existing <> '') and (CompareText(Existing, AppFolder) <> 0)) then
       RaiseException(CustomMessage('ChangeScope'));
     if IsAdminInstallMode then begin
       // 另一管理员凭据会改变 HKCU；用框架保留的原用户上下文只读固定卸载键。
@@ -853,6 +1058,11 @@ begin
     ValidationKnown := Existing;
     if (ValidationKnown = '') and DirExists(RecoveryFolder) then ValidationKnown := AppFolder;
     ValidateProgramFolder(AppFolder, ValidationKnown);
+    CheckPersonalMode;
+    if not DirExists(AppFolder) then Require(ForceDirectories(AppFolder));
+    CheckPath(AppFolder);
+    BeginFolderWrite;
+    CheckRegistration;
     CheckProgramStopped;
     FailureMessage := 'RecoveryFailed';
     CleanCompleted;
@@ -876,6 +1086,7 @@ begin
   except
     if UpdateDetail <> nil then UpdateDetail.Visible := False;
     Result := GetExceptionMessage;
+    if not OwnTransaction then ReleaseWrite;
   end;
 end;
 
@@ -916,7 +1127,9 @@ begin
         SuppressibleMsgBox(CustomMessage('ProgramRecovered'), mbInformation, MB_OK, IDOK);
     except SuppressibleMsgBox(CustomMessage('RecoveryFailed'), mbError, MB_OK, IDOK); end;
   end;
-  if InstallMutex <> 0 then CloseFile(InstallMutex);
+  ReleaseWrite;
+  ReleaseClaim(WizardClaim);
+  if OriginalFolder <> 0 then CloseFile(OriginalFolder);
   if UpdateTaskbarBound then SetUpdateTaskbar(WizardForm.Handle, '');
   if UpdateSmallIcon <> 0 then begin
     if SendMessage(WizardForm.Handle, $007F, 0, 0) = UpdateSmallIcon then
@@ -928,12 +1141,7 @@ end;
 function InitializeUninstall: Boolean;
 begin
   FailureMessage := 'StateUnknown';
-  UninstallMutex := AcquireMutex(0, False, 'Global\{#AppId}.Setup');
-  Result := (UninstallMutex <> 0) and (LastWinError <> 183);
-  if not Result then begin
-    SuppressibleMsgBox(CustomMessage('BusySetup'), mbError, MB_OK, IDOK);
-    Exit;
-  end;
+  Result := False;
   AppFolder := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
   RecoveryFolder := AppFolder + '\' + RecoveryDirectory;
   try
@@ -943,11 +1151,22 @@ begin
     if not IsAdminInstallMode then
       Require(CompareText(Copy(AppFolder, 1, Length('{#CandidateRoot}\')), '{#CandidateRoot}\') = 0);
 #endif
-    CheckTree(AppFolder);
+    // 先核对独立临时副本。不能在确认摘要前加载安装目录里的 DLL。
+    CheckPath(AppFolder + '\_internal\cangoo_inno_support.dll');
     Require(FileCopy(AppFolder + '\_internal\cangoo_inno_support.dll',
       ExpandConstant('{tmp}\cangoo_inno_support.dll'), True));
     Require(CompareText(GetSHA256OfFile(ExpandConstant('{tmp}\cangoo_inno_support.dll')), '{#SupportHash}') = 0);
+    ClaimWrite;
+    RegistrationStamp := Registration(IsAdminInstallMode);
+    OtherStamp := Registration(not IsAdminInstallMode);
+    if RegistrationStamp = 0 then RaiseException(CustomMessage('MaintenanceChanged'));
+    InstalledVersion := '{#AppVersion}';
+    MaintenanceFolder := AppFolder;
+    CheckRegistration;
+    BeginFolderWrite;
+    CheckTree(AppFolder);
     CheckProgramStopped;
+    Result := True;
     if DirExists(RecoveryFolder) then begin
       Result := (ReadState = 'COMMITTED') or (ReadState = 'RECOVERED');
       if Result then CleanRecovery else SuppressibleMsgBox(CustomMessage('PendingUpdate'), mbError, MB_OK, IDOK);
@@ -960,12 +1179,29 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var Current: NativeInt;
 begin
-  if CurUninstallStep = usUninstall then CheckProgramStopped;
+  if CurUninstallStep = usUninstall then begin
+    CheckRegistration;
+    // 先锁住删除阶段，再撤掉临时标记。引擎需要自行删掉空目录。
+    Current := FolderHandle(AppFolder, 0, FolderClaim);
+    try
+      CloseFile(FolderClaim);
+      FolderClaim := 0;
+      FolderClaim := FolderHandle(AppFolder, 2, Current);
+    finally CloseFile(Current); end;
+    CloseFile(FolderMarker);
+    FolderMarker := 0;
+    CheckProgramStopped;
+  end;
+  if (CurUninstallStep = usPostUninstall) and (FolderClaim <> 0) then begin
+    CloseFile(FolderClaim);
+    FolderClaim := 0;
+  end;
   if (CurUninstallStep = usPostUninstall) and CleanupConfirmed and not UninstallSilent then begin
     // usPost 本身不表示成功；根目录、登记及引擎无需重启必须同时确认。
     if CleanupNoRestart and not DirExists(AppFolder) and not FileExists(AppFolder) and
-      not RegKeyExists(ScopeKey, UninstallKey) then begin
+      (UninstallRegistration(Ord(IsAdminInstallMode), UninstallKey) = 0) then begin
       CleanupStatus := NativeCleanup(CleanupDeletedCount, CleanupDeletedMask, CleanupRetainedMask, CleanupError) + 1;
       CleanupReportFailure;
     end else if not CleanupNoRestart then
@@ -976,6 +1212,6 @@ end;
 
 procedure DeinitializeUninstall;
 begin
+  ReleaseWrite;
   UnloadDLL(ExpandConstant('{tmp}\cangoo_inno_support.dll'));
-  if UninstallMutex <> 0 then CloseFile(UninstallMutex);
 end;

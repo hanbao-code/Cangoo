@@ -9,7 +9,7 @@
 
 使用PySide6官方Windows轮子及其中的Qt运行库，库文件保留独立动态链接形式。
 Qt自身许可、Chromium/WebEngine/PDF归属、实际保留原生模块和图像格式插件的上游许可均在软件中提供。
-QtBluetooth 使用本项目写等待补丁；其余 Qt 库及 PySide/Shiboken 保持上游版本。
+QtBluetooth 使用本项目 2026-12-30 的 Windows 异步写入补丁。其余 Qt 库及 PySide/Shiboken 保持上游版本。
 对应源码归档、补丁、摘要及重建说明随程序保存在 `_internal/third_party/qt_bluetooth/`，
 源码树中的说明见 `apps/windows/packaging/windows/qt_bluetooth_build.md`。
 
@@ -82,8 +82,8 @@ PyCryptodome 仍用于安全锁定等功能。下表列出 Windows x64 使用的
 The app includes copyright notices and license texts under Help → About → Third-party licenses.
 The same texts and their sources are present in `apps/windows/desktop/frontend/assets/help/content.json`.
 The table links the official, versioned Qt and PySide/Shiboken source archives and their published SHA-256 hashes.
-Qt WebEngine includes Chromium sources. QtBluetooth includes the project write-wait patch dated 2026-10-27;
-other Qt libraries and PySide/Shiboken are unchanged. The matching source archive, patch, hashes and build
+Qt WebEngine includes Chromium sources. QtBluetooth includes the project's asynchronous Windows write patch dated 2026-12-30.
+Other Qt libraries and PySide/Shiboken are unchanged. The matching source archive, patch, hashes and build
 instructions are bundled under `_internal/third_party/qt_bluetooth/`.
 
 The pysqleet31.1.3 source URL, archive hash and complete project patch are provided above and in the root README.

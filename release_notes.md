@@ -2,6 +2,24 @@
 
 电脑版与安卓版各有自己的版本号。文件与校验清单见[发行页面](https://github.com/hanbao-code/Cangoo/releases)，操作步骤见[电脑版手册](docs/user_guide_zh.md)和[安卓版手册](docs/android/user_guide_zh.md)。
 
+## Windows 1.2.2
+
+旧版保存或删除记录后，重新打开密码库时，有时会把正确的主密码判为错误。本版已修复这个问题，建议 Windows 用户更新。密码库和备份格式不变，无需更改主密码。
+
+如果旧版突然提示“主密码错误”，请先核对库路径。确认库和密码都正确后，先别反复尝试。保留原库和已有备份，更新后再用原主密码打开同一个库。连续三次失败会锁定 24 小时，已锁定的库请等锁定结束后再试。
+
+- 在记事卡片、“查看全文”和编辑窗中复制文字，现在都受剪贴板保护。编辑时剪切也一样，剪切失败会保留原文。默认 30 秒后清空，请在到期或锁库前粘贴。
+- 倒计时不会清掉后来复制的不同文字。锁库、换库或完全退出小仓时，仍会清空当时的剪贴板，包括后来从其他应用复制的内容。
+- 导入或接收大量同名记事时，预览更快。从文件导入时，可点“取消”停止生成预览。最小化比较窗后再恢复，已选的处理方式会保留，密码需要重新点开。
+- 蓝牙发送遇到对方暂停接收时，仍可取消或锁库。若提示“未确认传输完成”，请先查看接收端。已出现本次比较内容就无需重发。
+- 选“仅为我安装”时，请直接双击安装包。手动更新和修复会显示备份及恢复进度。若提示旧版安装或卸载可能还在进行，请等旧任务结束，关闭旧版向导后重试。
+
+适用于 Windows 10（1809 及以上）和 Windows 11 的 x64 电脑。能正常开库的用户，请在更新前记下库路径，制作并核对完整的加密备份。
+
+安装版从 1.1.3 起可在小仓内更新。便携版从 1.2.0 起可在符合条件的内置 NTFS 磁盘上直接更新。手动更新请先查看“帮助”中的“安装、迁移与卸载”。便携版请保留整个 data 文件夹和另存的密码库。
+
+Windows 程序未做代码签名，系统可能提示发布者未知。手动下载时请核对来源和发行页的 SHA-256 校验值。
+
 ## Windows 1.2.1
 
 在自定义备份里改选记录时，按回车不会再误导出上一次选中的记录。如果你曾在改选时意外生成备份，请先在“导入”里预览，核对内容后再使用或分享。
@@ -156,6 +174,24 @@ Windows 1.1.0与Android 1.0.0采用 AGPL-3.0-only，Windows 随包 OpenSSL 另�
 ## English
 
 Windows and Android have separate version numbers. See the [releases page](https://github.com/hanbao-code/Cangoo/releases) for files and checksums, and the [Windows](docs/user_guide_en.md) or [Android](docs/android/user_guide_en.md) guide for instructions.
+
+### Windows 1.2.2
+
+We recommend updating Cangoo for Windows. This release fixes an issue that could cause Cangoo to reject the correct master password when reopening a vault after saving or deleting records. Vault and backup formats are unchanged. You can keep your master password.
+
+If an older version unexpectedly rejects your password, check the vault path. If the vault and password are correct, stop retrying. Keep the original vault and existing backups. Update Cangoo, then open the same vault with your original password. Three consecutive failures trigger a 24-hour lockout. If locked out, wait for it to end before trying again.
+
+- Clipboard protection now covers text copied from note cards, the full note view and the editor. It also covers text cut in the editor. A failed cut leaves the original text intact. Paste before the timer expires (30 seconds by default) or you lock the vault.
+- The timer preserves different text you copy later. Locking or switching vaults, or quitting Cangoo completely, still clears the current clipboard, even if you have since copied something from another app.
+- Previews are faster when importing or receiving many notes with the same title. Select Cancel to stop preparing a file import preview. Restoring the comparison window keeps your choices and hides passwords again.
+- If the receiving device pauses during a Bluetooth transfer, you can still cancel or lock the vault. If you see “Transfer completion not confirmed”, check the receiving device. If it shows the comparison for this transfer, there is no need to resend.
+- To install for your account only, double-click the installer. Manual updates and repairs show backup and recovery progress. If an older installer or uninstaller may still be running, let it finish, close its window and try again.
+
+For x64 PCs running Windows 10 version 1809 or later, or Windows 11. If you can open your vault, note its path, make a full encrypted backup and verify it before updating.
+
+In-app updates are available from 1.1.3 for the installed edition and from 1.2.0 for portable copies on eligible internal NTFS drives. Before updating manually, see Install, migrate and uninstall in Help. Keep the entire data folder and any separate vaults when updating a portable copy.
+
+Windows may show an unknown publisher warning because the program is not code-signed. For manual downloads, check the source and the SHA-256 checksum on the release page.
 
 ### Windows 1.2.1
 

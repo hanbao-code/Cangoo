@@ -9,7 +9,7 @@ core.clipboard — 剪贴板管理模块
 - manual:    复制后不自动清空，由用户手动调用 clear()
 
 所有权判断机制（指纹）：
-- copy() 时记录文本指纹（长度 + 内容哈希前缀），不存储原文
+- copy() 时记录文本指纹（长度 + 内容哈希前缀）和写入字节数，不存储原文
 - clear() 时读取当前剪贴板内容并计算指纹，仅当与记录匹配才清空
   （避免清空用户后续复制的其他内容）
 - force_clear() 无条件清空（用于离开态强制清理）
@@ -81,6 +81,8 @@ def _init_user32():
     # kernel32 全局内存相关函数
     kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
     kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalSize.restype = ctypes.c_size_t
     kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
@@ -156,6 +158,8 @@ class ClipboardManager:
         # 所有权判断状态
         # _last_fingerprint: 上次复制内容的指纹（None 表示本程序未写入或已清空）
         self._last_fingerprint = None
+        # 上次成功发布的 UTF-16 LE 字节数，包含两字节结束符。
+        self._last_text_bytes = 0
         # _last_copy_time: 上次复制的时间戳（time.monotonic，0.0 表示从未复制）
         self._last_copy_time = 0.0
         self._owner_hwnd = 0
@@ -230,8 +234,7 @@ class ClipboardManager:
                     return False
                 finally:
                     self._user32.CloseClipboard()
-            self._cancel_timer_locked()
-            self._last_fingerprint = None
+            self._reset_ownership_locked()
             return True
 
     def force_clear(self):
@@ -248,8 +251,7 @@ class ClipboardManager:
         with self._lock:
             cleared = self._empty_clipboard_locked()
             if cleared:
-                self._cancel_timer_locked()
-                self._last_fingerprint = None
+                self._reset_ownership_locked()
             return cleared
 
     def is_stale(self, timeout_seconds):
@@ -316,6 +318,11 @@ class ClipboardManager:
 
     # --- 内部辅助方法 ---
 
+    def _reset_ownership_locked(self):
+        self._cancel_timer_locked()
+        self._last_fingerprint = None
+        self._last_text_bytes = 0
+
     def _cancel_timer_locked(self):
         """取消当前倒计时定时器（需持锁调用）"""
         if self._timer is not None:
@@ -360,19 +367,35 @@ class ClipboardManager:
         return current_text is not None and _compute_fingerprint(current_text) == self._last_fingerprint
 
     def _get_clipboard_text_open(self):
-        """调用者已打开剪贴板；无文本与访问失败必须可区分。"""
+        """调用者已打开剪贴板。无文本或确定已替换时返回 None，无法确认时抛异常。"""
         if not self._user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
             return None
         handle = self._user32.GetClipboardData(_CF_UNICODETEXT)
         if not handle:
             raise OSError("clipboard text unavailable")
+        # 分配的内存块可能比文本大，只读完整码元，最多读到上次写入的结束符位置。
+        available = self._kernel32.GlobalSize(handle) & ~1
+        limit = min(available, self._last_text_bytes)
+        if limit < 2:
+            raise OSError("clipboard text size unavailable")
         ptr = self._kernel32.GlobalLock(handle)
         if not ptr:
             raise OSError("clipboard text unavailable")
         try:
-            return ctypes.wstring_at(ptr)
+            data = ctypes.string_at(ptr, limit)
         finally:
             self._kernel32.GlobalUnlock(handle)
+
+        # 两个相邻的零可能分属不同码元。结束符后的分配余量不参与解码和比对。
+        end = data.find(b'\0\0')
+        while end >= 0 and end % 2:
+            end = data.find(b'\0\0', end + 1)
+        if end >= 0:
+            return data[:end].decode('utf-16-le')
+        if available > limit:
+            # 已读到原结束符位置仍未结束，后续可能还有半个代理对，无需继续读取。
+            return None
+        raise OSError("unterminated clipboard text")
 
     def _get_clipboard_text_locked(self):
         if not self._user32.OpenClipboard(None):
@@ -456,6 +479,7 @@ class ClipboardManager:
             finally:
                 user32.CloseClipboard()
 
+            self._last_text_bytes = buf_size
             return True
         except Exception:
             return False

@@ -416,7 +416,7 @@ class ChangeFiles:
             if _identity(pinned) != expected.identity:
                 raise OSError("候选已被替换")
             if self._has_known_journal():
-                with closing(connect_database(self.working.as_uri() + "?mode=rw", key=password, uri=True)) as con:
+                with closing(connect_database(self.working, key=password)) as con:
                     if con.execute("PRAGMA journal_mode").fetchone()[0].lower() != "delete":
                         raise OSError("候选日志模式不符")
                     # 由 SQLite 先恢复热日志。未写回过数据库页的冷日志也通过一次回滚收束。
@@ -430,7 +430,7 @@ class ChangeFiles:
                     return actual
                 if actual.identity != expected.identity or actual.size != expected.size:
                     raise OSError("回滚后候选文件身份或长度不符")
-                with (closing(connect_database(self.working.as_uri() + "?mode=ro", key=password, uri=True)) as con,
+                with (closing(connect_database(self.working, key=password, read_only=True)) as con,
                       database_operation(con) as budget):
                     page_size = con.execute("PRAGMA page_size").fetchone()[0]
                     pages = con.execute("PRAGMA page_count").fetchone()[0]
@@ -651,7 +651,7 @@ def authenticate_recovery(path: Path, password: str, *, restore: bool,
             if (restore and proof != expected or not restore and work.current_kind(proof) == "UNKNOWN"):
                 raise OSError("待认证文件已变化")
             try:
-                con = connect_database(source.as_uri() + "?mode=ro", key=password, uri=True)
+                con = connect_database(source, key=password, read_only=True)
             except Exception as exc:
                 if DatabaseService._classify_connection_error(exc) == "invalid_password":
                     raise InvalidRecoveryPassword from None

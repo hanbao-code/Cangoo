@@ -22,6 +22,9 @@ struct Result {
 
 bool CurrentIdentityMatches() noexcept;
 
+// 只读探测已登记的个人安装。仅明确拒绝普通写入时才允许沿用旧版的管理员维护。
+bool OrdinaryWriteDenied(const wchar_t* directory) noexcept;
+
 // 仅由已确认且最终成功的交互卸载调用；每次重新核身份，不接收删除路径。
 Result DeleteCurrentUserData() noexcept;
 

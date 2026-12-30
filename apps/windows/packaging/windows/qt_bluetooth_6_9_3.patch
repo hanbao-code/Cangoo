@@ -1,45 +1,367 @@
 --- a/src/bluetooth/qbluetoothsocket_winrt.cpp
 +++ b/src/bluetooth/qbluetoothsocket_winrt.cpp
-@@ -16,6 +16,7 @@
+@@ -16,6 +16,9 @@
  #include <windows.networking.sockets.h>
  #include <windows.storage.streams.h>
  #include <wrl.h>
++#include <QtCore/QWinEventNotifier>
++#include <functional>
 +#include <memory>
- 
+
  using namespace Microsoft::WRL;
  using namespace Microsoft::WRL::Wrappers;
-@@ -78,9 +79,34 @@
-     hr = byteArrayAccess->Buffer(&bytes);
-     Q_ASSERT_SUCCEEDED(hr);
-     memcpy(bytes, data, ulen);
-+    // 回调与等待端共同持有事件，晚到的回调不会访问已关闭的句柄。
-+    auto completed = std::make_shared<Event>();
-+    completed->Attach(CreateEvent(nullptr, TRUE, FALSE, nullptr));
-+    if (!completed->IsValid()) {
-+        hr = HRESULT_FROM_WIN32(GetLastError());
-+        RETURN_IF_FAILED("Failed to create write completion event", return -1);
+@@ -34,19 +37,14 @@
+
+ Q_DECLARE_LOGGING_CATEGORY(QT_BT_WINDOWS)
+
+-struct SocketGlobal
+-{
+-    SocketGlobal()
+-    {
+-        HRESULT hr;
+-        hr = GetActivationFactory(HString::MakeReference(RuntimeClass_Windows_Storage_Streams_Buffer).Get(),
+-            &bufferFactory);
+-        Q_ASSERT_SUCCEEDED(hr);
+-    }
+-
+-    ComPtr<IBufferFactory> bufferFactory;
+-};
+-Q_GLOBAL_STATIC(SocketGlobal, g)
++// 工厂只在创建缓冲区时持有，避免系统组件卸载后进程全局对象仍在释放 COM 接口。
++static HRESULT createSocketBuffer(UINT32 size, IBuffer **buffer)
++{
++    ComPtr<IBufferFactory> factory;
++    HRESULT hr = GetActivationFactory(HString::MakeReference(RuntimeClass_Windows_Storage_Streams_Buffer).Get(),
++                                      &factory);
++    return FAILED(hr) ? hr : factory->Create(size, buffer);
++}
+
+ #define READ_BUFFER_SIZE 65536
+
+@@ -59,48 +57,137 @@
+     return QString::fromWCharArray(rawString, int(length));
+ }
+
+-static qint64 writeIOStream(ComPtr<IOutputStream> stream, const char *data, qint64 len)
+-{
+-    ComPtr<IBuffer> tempBuffer;
+-    if (len > UINT32_MAX) {
+-        qCWarning(QT_BT_WINDOWS) << "writeIOStream can only write up to" << UINT32_MAX << "bytes.";
+-        len = UINT32_MAX;
+-    }
+-    quint32 ulen = static_cast<quint32>(len);
+-    HRESULT hr = g->bufferFactory->Create(ulen, &tempBuffer);
+-    Q_ASSERT_SUCCEEDED(hr);
+-    hr = tempBuffer->put_Length(ulen);
+-    Q_ASSERT_SUCCEEDED(hr);
+-    ComPtr<Windows::Storage::Streams::IBufferByteAccess> byteArrayAccess;
+-    hr = tempBuffer.As(&byteArrayAccess);
+-    Q_ASSERT_SUCCEEDED(hr);
+-    byte *bytes;
+-    hr = byteArrayAccess->Buffer(&bytes);
+-    Q_ASSERT_SUCCEEDED(hr);
+-    memcpy(bytes, data, ulen);
+-    ComPtr<IAsyncOperationWithProgress<UINT32, UINT32>> op;
+-    hr = stream->WriteAsync(tempBuffer.Get(), &op);
+-    RETURN_IF_FAILED("Failed to write to stream", return -1);
+-    UINT32 bytesWritten;
+-    hr = QWinRTFunctions::await(op, &bytesWritten);
+-    RETURN_IF_FAILED("Failed to write to stream", return -1);
+-    return bytesWritten;
+-}
++class SocketWriter
++{
++    using Operation = IAsyncOperationWithProgress<UINT32, UINT32>;
++    using Handler = IAsyncOperationWithProgressCompletedHandler<UINT32, UINT32>;
++
++public:
++    explicit SocketWriter(std::function<void(qint64)> complete) : m_complete(std::move(complete))
++    {
++        QObject::connect(&m_notifier, &QWinEventNotifier::activated, &m_notifier,
++                         [this] { finish(); });
 +    }
-+    using WriteCompletedHandler = IAsyncOperationWithProgressCompletedHandler<UINT32, UINT32>;
-+    auto handler = Callback<Implements<RuntimeClassFlags<ClassicCom>, WriteCompletedHandler, FtmBase>>(
-+            [completed](IAsyncOperationWithProgress<UINT32, UINT32> *, AsyncStatus) {
-+                return SetEvent(completed->Get()) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
-+            });
-+    if (!handler) {
-+        hr = E_OUTOFMEMORY;
-+        RETURN_IF_FAILED("Failed to create write completion handler", return -1);
++
++    ~SocketWriter() { cancel(); }
++
++    qint64 pending() const { return m_data.size() - m_sent; }
++
++    qint64 write(ComPtr<IOutputStream> stream, const char *data, qint64 len)
++    {
++        // 此平台以无缓冲模式打开连接。上一次写完前不再接收新数据。
++        if (!stream || !data || len <= 0)
++            return -1;
++        if (pending())
++            return 0;
++        const qint64 accepted = qMin(len, qint64(UINT32_MAX));
++        m_data = QByteArray(data, accepted);
++        m_stream = std::move(stream);
++        if (!submit()) {
++            cancel();
++            return -1;
++        }
++        return accepted;
 +    }
-     ComPtr<IAsyncOperationWithProgress<UINT32, UINT32>> op;
-     hr = stream->WriteAsync(tempBuffer.Get(), &op);
-     RETURN_IF_FAILED("Failed to write to stream", return -1);
-+    hr = op->put_Completed(handler.Get());
-+    if (SUCCEEDED(hr) && WaitForSingleObject(completed->Get(), INFINITE) != WAIT_OBJECT_0)
-+        hr = HRESULT_FROM_WIN32(GetLastError());
-+    if (FAILED(hr)) {
++
++    void cancel()
++    {
++        // 停止监听后再撤销。即使系统回调稍后才到，也只能设置它自己的事件。
++        m_notifier.setHandle(nullptr);
++        m_event.reset();
 +        ComPtr<IAsyncInfo> info;
-+        if (SUCCEEDED(op.As(&info)))
++        if (m_op && SUCCEEDED(m_op.As(&info)))
 +            info->Cancel();
-+        RETURN_IF_FAILED("Failed to wait for stream write", return -1);
++        m_op.Reset();
++        m_stream.Reset();
++        m_data.clear();
++        m_sent = 0;
 +    }
-     UINT32 bytesWritten;
-     hr = QWinRTFunctions::await(op, &bytesWritten);
-     RETURN_IF_FAILED("Failed to write to stream", return -1);
++
++private:
++    bool submit()
++    {
++        const UINT32 len = UINT32(pending());
++        ComPtr<IBuffer> buffer;
++        ComPtr<Windows::Storage::Streams::IBufferByteAccess> access;
++        byte *bytes = nullptr;
++        if (FAILED(createSocketBuffer(len, &buffer)) || FAILED(buffer->put_Length(len))
++                || FAILED(buffer.As(&access)) || FAILED(access->Buffer(&bytes)) || !bytes)
++            return false;
++        memcpy(bytes, m_data.constData() + m_sent, len);
++
++        // WinRT 可以在注册时同步完成，也可以在任意线程回调。回调不访问 Qt 对象。
++        auto event = std::make_shared<Event>();
++        event->Attach(CreateEvent(nullptr, TRUE, FALSE, nullptr));
++        if (!event->IsValid())
++            return false;
++        auto handler = Callback<Implements<RuntimeClassFlags<ClassicCom>, Handler, FtmBase>>(
++                [event](Operation *, AsyncStatus) {
++                    return SetEvent(event->Get()) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
++                });
++        if (!handler || FAILED(m_stream->WriteAsync(buffer.Get(), &m_op)) || !m_op
++                || FAILED(m_op->put_Completed(handler.Get())))
++            return false;
++        m_event = std::move(event);
++        m_notifier.setHandle(m_event->Get());
++        m_notifier.setEnabled(true);
++        return true;
++    }
++
++    void finish()
++    {
++        m_notifier.setHandle(nullptr);
++        m_event.reset();
++        auto op = std::move(m_op);
++        if (!op)
++            return;
++
++        ComPtr<IAsyncInfo> info;
++        AsyncStatus status = Started;
++        UINT32 written = 0;
++        const bool success = SUCCEEDED(op.As(&info)) && SUCCEEDED(info->get_Status(&status))
++                && status == Completed && SUCCEEDED(op->GetResults(&written))
++                && written > 0 && written <= pending();
++        if (info)
++            info->Close();
++
++        qint64 count = -1;
++        if (success) {
++            m_sent += written;
++            // 短写只续传未写完的尾部，整次确认后才交给上层。
++            if (!pending())
++                count = m_sent;
++            else if (submit())
++                return;
++        }
++        cancel();
++        m_complete(count);
++    }
++
++    const std::function<void(qint64)> m_complete;
++    ComPtr<IOutputStream> m_stream;
++    ComPtr<Operation> m_op;
++    std::shared_ptr<Event> m_event;
++    QWinEventNotifier m_notifier;
++    QByteArray m_data;
++    qint64 m_sent = 0;
++};
+
+ class SocketWorker : public QObject
+ {
+     Q_OBJECT
+ public:
+-    SocketWorker()
+-    {
+-    }
+-
+-    ~SocketWorker()
+-    {
+-    }
++    SocketWriter writer{[this](qint64 count) {
++        if (count < 0)
++            emit socketErrorOccured(QBluetoothSocket::SocketError::NetworkError);
++        else
++            emit writeCompleted(count);
++    }};
++
+     void close()
+     {
+         m_shuttingDown = true;
++        writer.cancel();
+         if (m_readOp) {
+             onReadyRead(m_readOp.Get(), Canceled);
+             ComPtr<IAsyncInfo> info;
+@@ -114,9 +201,12 @@
+             }
+             m_readOp.Reset();
+         }
++        m_pendingData.clear();
++        m_socket.Reset();
+     }
+
+ signals:
++    void writeCompleted(qint64 count);
+     void newDataReceived(const QList<QByteArray> &data);
+     void socketErrorOccured(QBluetoothSocket::SocketError error);
+
+@@ -131,9 +221,15 @@
+ public:
+     void startReading()
+     {
++        // connected 的接收方可能已就地关闭连接。
++        if (m_shuttingDown || !m_socket)
++            return;
+         ComPtr<IBuffer> tempBuffer;
+-        HRESULT hr = g->bufferFactory->Create(READ_BUFFER_SIZE, &tempBuffer);
+-        Q_ASSERT_SUCCEEDED(hr);
++        HRESULT hr = createSocketBuffer(READ_BUFFER_SIZE, &tempBuffer);
++        if (FAILED(hr)) {
++            emit socketErrorOccured(QBluetoothSocket::SocketError::UnknownSocketError);
++            return;
++        }
+         ComPtr<IInputStream> stream;
+         hr = m_socket->get_InputStream(&stream);
+         Q_ASSERT_SUCCEEDED(hr);
+@@ -152,13 +248,9 @@
+
+     HRESULT onReadyRead(IAsyncBufferOperation *asyncInfo, AsyncStatus status)
+     {
+-        if (m_shuttingDown)
+-            return S_OK;
+-
+-        if (asyncInfo == m_readOp.Get())
+-            m_readOp.Reset();
+-        else
+-            Q_ASSERT(false);
++        if (m_shuttingDown || asyncInfo != m_readOp.Get())
++            return S_OK;
++        m_readOp.Reset();
+
+         // A read in UnconnectedState will close the socket and return -1 and thus tell the caller,
+         // that the connection was closed. The socket cannot be closed here, as the subsequent read
+@@ -257,7 +349,11 @@
+         return S_OK;
+     }
+
+-    void setSocket(ComPtr<IStreamSocket> socket) { m_socket = socket; }
++    void setSocket(ComPtr<IStreamSocket> socket)
++    {
++        m_shuttingDown = false;
++        m_socket = socket;
++    }
+
+ private:
+     ComPtr<IStreamSocket> m_socket;
+@@ -271,6 +367,12 @@
+     : m_worker(new SocketWorker())
+ {
+     mainThreadCoInit(this);
++    m_worker->setParent(this);
++    connect(m_worker, &SocketWorker::writeCompleted, this, [this](qint64 count) {
++        Q_Q(QBluetoothSocket);
++        if (state == QBluetoothSocket::SocketState::ConnectedState)
++            emit q->bytesWritten(count);
++    });
+     secFlags = QBluetooth::Security::NoSecurity;
+     connect(m_worker, &SocketWorker::newDataReceived,
+             this, &QBluetoothSocketPrivateWinRT::handleNewData, Qt::QueuedConnection);
+@@ -281,6 +383,8 @@
+ QBluetoothSocketPrivateWinRT::~QBluetoothSocketPrivateWinRT()
+ {
+     abort();
++    m_worker->close();
++    m_socketObject.Reset();
+     mainThreadCoUninit(this);
+ }
+
+@@ -484,12 +588,7 @@
+     if (state == QBluetoothSocket::SocketState::UnconnectedState)
+         return;
+
+-    disconnect(m_worker, &SocketWorker::newDataReceived,
+-        this, &QBluetoothSocketPrivateWinRT::handleNewData);
+-    disconnect(m_worker, &SocketWorker::socketErrorOccured,
+-        this, &QBluetoothSocketPrivateWinRT::handleError);
+     m_worker->close();
+-    m_worker->deleteLater();
+
+     if (socket != -1) {
+         m_socketObject = nullptr;
+@@ -641,19 +740,13 @@
+     }
+
+     ComPtr<IOutputStream> stream;
+-    HRESULT hr;
+-    hr = m_socketObject->get_OutputStream(&stream);
+-    Q_ASSERT_SUCCEEDED(hr);
+-
+-    qint64 bytesWritten = writeIOStream(stream, data, maxSize);
+-    if (bytesWritten < 0) {
+-        qCWarning(QT_BT_WINDOWS) << "Socket::writeData: " << state;
+-        errorString = QBluetoothSocket::tr("Cannot read while not connected");
+-        q->setSocketError(QBluetoothSocket::SocketError::OperationError);
+-    }
+-
+-    emit q->bytesWritten(bytesWritten);
+-    return bytesWritten;
++    const qint64 accepted = SUCCEEDED(m_socketObject->get_OutputStream(&stream))
++            ? m_worker->writer.write(stream, data, maxSize) : -1;
++    if (accepted < 0) {
++        errorString = QBluetoothSocket::tr("Network error");
++        q->setSocketError(QBluetoothSocket::SocketError::NetworkError);
++    }
++    return accepted;
+ }
+
+ qint64 QBluetoothSocketPrivateWinRT::readData(char *data, qint64 maxSize)
+@@ -716,7 +809,7 @@
+
+ qint64 QBluetoothSocketPrivateWinRT::bytesToWrite() const
+ {
+-    return 0; // nothing because always unbuffered
++    return m_worker->writer.pending();
+ }
+
+ bool QBluetoothSocketPrivateWinRT::canReadLine() const
+@@ -735,6 +828,8 @@
+ void QBluetoothSocketPrivateWinRT::handleError(QBluetoothSocket::SocketError error)
+ {
+     Q_Q(QBluetoothSocket);
++    if (state != QBluetoothSocket::SocketState::ConnectedState)
++        return;
+     switch (error) {
+     case QBluetoothSocket::SocketError::NetworkError:
+         errorString = QBluetoothSocket::tr("Network error");
+@@ -747,12 +842,7 @@
+     }
+
+     q->setSocketError(error);
+-    const bool wasConnected = q->state() == QBluetoothSocket::SocketState::ConnectedState;
+-    q->setSocketState(QBluetoothSocket::SocketState::UnconnectedState);
+-    if (wasConnected) {
+-        q->setOpenMode(QIODevice::NotOpen);
+-        emit q->readChannelFinished();
+-    }
++    abort();
+ }
+
+ void QBluetoothSocketPrivateWinRT::addToPendingData(const QList<QByteArray> &data)

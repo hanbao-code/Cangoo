@@ -344,7 +344,13 @@ FolderStatus ValidateUserInstallFolder(const std::wstring& path, const std::wstr
         Handle writable(CreateFileW(ancestors.back().c_str(), missing ? FILE_ADD_SUBDIRECTORY : FILE_ADD_FILE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-        if (writable.get() == INVALID_HANDLE_VALUE) { writable.release(); return FolderStatus::failed; }
+        if (writable.get() == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            writable.release();
+            if (error == ERROR_SHARING_VIOLATION) return FolderStatus::in_use;
+            if (error == ERROR_ACCESS_DENIED && !known_installed_path.empty()) return FolderStatus::write_denied;
+            return FolderStatus::failed;
+        }
         if (!missing) {
             std::vector<std::wstring> pending{candidate};
             while (!pending.empty()) {

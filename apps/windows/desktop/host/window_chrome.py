@@ -888,8 +888,10 @@ class WebChromeInputFilter(QObject):
             and event.matches(QKeySequence.StandardKey.Copy)
             and self._copy_event_belongs_to_view(watched)
         ):
+            # 接管快捷键后也要停止传递，避免网页先执行普通复制。
+            # 只在 KeyPress 时判断选区，普通文本仍由 Qt 复制一次。
             event.accept()
-            return False
+            return True
         if not self._belongs_to_view(watched):
             return False
 

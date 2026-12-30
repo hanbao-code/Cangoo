@@ -255,9 +255,8 @@ class DatabaseService:
     ) -> bool:
         """只打开已有产品数据库，不创建文件且不在识别前写入。
 
-        文件名后缀不是数据库身份。连接首先使用 SQLite URI 的
-        ``mode=rw``，随后只读检查历史稳定的产品表结构；只有确认属于
-        本产品后，才在事务中补齐表、字段和盐值。
+        先用只读连接识别产品结构，再用读写连接复核同一文件。
+        只有两次核对一致且需要迁移时，才在事务内复查并更新历史结构。
         """
         self.last_error = None
         self.last_error_kind = None
@@ -322,12 +321,7 @@ class DatabaseService:
                         "database identity changed during open"
                     )
 
-            read_only_uri = resolved.as_uri() + "?mode=ro"
-            inspection = connect_database(
-                read_only_uri,
-                key=password,
-                uri=True,
-            )
+            inspection = connect_database(resolved, key=password, read_only=True)
             inspection.execute("PRAGMA query_only=ON")
             raw_key, needs_migration = self._inspect_product_schema(
                 inspection,
@@ -338,8 +332,7 @@ class DatabaseService:
             inspection.close()
             inspection = None
 
-            uri = resolved.as_uri() + "?mode=rw"
-            con = connect_database(uri, key=password, uri=True)
+            con = connect_database(resolved, key=password)
             require_initial_identity()
             con.execute("PRAGMA query_only=ON")
             try:
@@ -378,9 +371,7 @@ class DatabaseService:
                         )
                         snapshot_con = None
                         try:
-                            snapshot_con = connect_database(
-                                Path(snapshot_path).as_uri() + "?mode=ro", key=password, uri=True,
-                            )
+                            snapshot_con = connect_database(snapshot_path, key=password, read_only=True)
                             snapshot_key, snapshot_needs_migration = self._inspect_product_schema(
                                 snapshot_con, password,
                                 should_cancel=should_cancel,
@@ -889,7 +880,7 @@ class DatabaseService:
             )
             os.close(fd)
             temp_path = Path(temp_name)
-            con = connect_database(str(temp_path), key=password)
+            con = connect_database(temp_path, key=password)
             con.execute("BEGIN IMMEDIATE")
             con.execute(
                 "CREATE TABLE TTable ("
@@ -920,11 +911,7 @@ class DatabaseService:
             with temp_path.open("r+b") as handle:
                 handle.flush()
                 os.fsync(handle.fileno())
-            verify = connect_database(
-                temp_path.resolve(strict=True).as_uri() + "?mode=ro",
-                key=password,
-                uri=True,
-            )
+            verify = connect_database(temp_path.resolve(strict=True), key=password, read_only=True)
             try:
                 verify.execute("PRAGMA query_only=ON")
                 verified_key, needs_migration = self._inspect_product_schema(
@@ -3247,7 +3234,7 @@ class DatabaseService:
             ):
                 return False, None
             check_cancelled(should_cancel)
-            con = connect_database(Path(path).resolve(strict=True).as_uri() + "?mode=ro", key=password, uri=True)
+            con = connect_database(Path(path).resolve(strict=True), key=password, read_only=True)
             if con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
                 return False, None
             derived_key, needs_migration = self._inspect_product_schema(
@@ -3431,8 +3418,8 @@ class DatabaseService:
     def _compare_change_key_rows(self, work, new_password, old_key, new_key, should_cancel) -> None:
         """以不可变 ID 对齐快照与候选，仅保留同时比较的两行。"""
         with (
-            closing(connect_database(work.snapshot.as_uri() + "?mode=ro", key=self.db_key, uri=True)) as before,
-            closing(connect_database(work.working.as_uri() + "?mode=ro", key=new_password, uri=True)) as after,
+            closing(connect_database(work.snapshot, key=self.db_key, read_only=True)) as before,
+            closing(connect_database(work.working, key=new_password, read_only=True)) as after,
             database_operation(before, should_cancel) as old_budget,
             database_operation(after, should_cancel) as new_budget,
         ):
@@ -3464,7 +3451,7 @@ class DatabaseService:
         check_cancelled(cancel)
         with (
             file_stream(work.working, share=3) as held,
-            closing(connect_database(work.working.as_uri() + "?mode=rw", key=self.db_key, uri=True)) as con,
+            closing(connect_database(work.working, key=self.db_key)) as con,
         ):
             work.check_file(held, work.record.working, cancel)
             if self._read_product_salt(con) != salt or con.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":

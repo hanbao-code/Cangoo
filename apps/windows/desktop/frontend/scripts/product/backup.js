@@ -172,13 +172,24 @@ const createProductBackup = ({
     return true;
   }
 
+  function cancelBackup(target) {
+    const pending = runtime.backup?.pending;
+    if (pending?.kind !== 'preview') return closeBackupDialog();
+    if (pending.cancelling) return;
+    // 保留当前窗口和请求，等预览结算再关闭。普通关闭仍由原生窗口提示稍候。
+    pending.cancelling = true;
+    setEnabled(target, false, true);
+    updateBackupProgress(runtime.backup, true, fixedText('正在取消预览…', 'Cancelling preview…'));
+    runtime.bridge.cancelRequestV1(requestId(), pending.page, pending.id, () => {});
+  }
+
   function setBackupBusy(backup, busy, message = '') {
     const modal = activeBackupModal();
     if (!modal || runtime.backup !== backup) return;
     modal.dataset.pdmBackupPending = String(busy);
     if (busy) clearBackupErrorTarget();
     modal.querySelectorAll('input,select,button').forEach((control) => {
-      if (busy && backup.batch && control.dataset.pdmBackupAction === 'cancel') {
+      if (busy && (backup.batch || backup.pending?.kind === 'preview') && control.dataset.pdmBackupAction === 'cancel') {
         setEnabled(control, true);
         control.setAttribute('aria-busy', 'false');
         return;
@@ -707,6 +718,10 @@ const createProductBackup = ({
     const secret = password.value; password.value = '';
     runtime.bridge.previewEncryptedBackupV1(id, runtime.pageEpoch, runtime.sessionEpoch, backup.sourceTicket, secret, (ack) => {
       if (backupCurrent(backup, generation)) {
+        if (!ack?.accepted && backup.pending?.id === id && backup.pending.cancelling) {
+          closeBackupDialog('modal_close', true);
+          return;
+        }
         rejectBackupPendingAck(backup, id, 'preview', ack);
       }
     });
@@ -717,7 +732,14 @@ const createProductBackup = ({
     _errorArgumentIndex, _retryAfterMs, result,
   ) {
     const backup = runtime.backup;
+    const cancelling = backup?.pending?.cancelling;
     if (!finishBackupPending(backup, request, pageEpoch, sessionEpoch, 'preview')) return;
+    if (cancelling || errorCode === 'CANCELLED') {
+      // 取消与已发出的成功回执可能交错。只收回票据，不展示或恢复任何决定。
+      if (errorCode === 'OK' && isOpaqueId(result?.previewTicket)) backup.previewTicket = result.previewTicket;
+      closeBackupDialog();
+      return;
+    }
     if (errorCode !== 'OK') {
       if (errorCode === 'BACKUP_AUTH_FAILED') {
         renderBackupPreview(backup);
@@ -1281,7 +1303,7 @@ const createProductBackup = ({
 
   function handleBackupAction(target) {
         const action = target.dataset.pdmBackupAction;
-        if (action === 'cancel') closeBackupDialog();
+        if (action === 'cancel') cancelBackup(target);
         else if (action === 'mode') projectBackupMode(target.dataset.pdmBackupMode);
         else if (action === 'back-setup') {
           const backup = backupState();

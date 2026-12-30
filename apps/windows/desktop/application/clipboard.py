@@ -87,6 +87,9 @@ class ProductClipboardController(QObject):
             self._seconds = seconds
             if self._owned and still_owned is False:
                 self._reset_state_locked()
+            elif self._owned and still_owned is None and self._deadline:
+                # 当前内容无法确认时保留原期限，不能因修改设置延后或取消已有清理。
+                self._last_remaining = max(0, min(60, math.ceil(self._deadline - self._clock())))
             elif self._owned and mode == "COUNTDOWN":
                 self._deadline = self._clock() + seconds
                 self._last_remaining = seconds
@@ -94,7 +97,7 @@ class ProductClipboardController(QObject):
                 self._deadline = 0.0
                 self._last_remaining = 0
             snapshot = self._snapshot_locked()
-            timer_active = self._owned and mode == "COUNTDOWN"
+            timer_active = bool(self._deadline)
         self._timer_requested.emit(timer_active)
         self._emit_snapshot(snapshot)
         return True
@@ -121,7 +124,7 @@ class ProductClipboardController(QObject):
             self._session_epoch = session_epoch
             if not preserve_owned:
                 self._reset_state_locked()
-            elif self._mode == "COUNTDOWN":
+            elif self._deadline:
                 self._last_remaining = max(
                     0,
                     min(
@@ -132,9 +135,10 @@ class ProductClipboardController(QObject):
             snapshot = self._snapshot_locked()
         if preserve_owned and snapshot[4] <= 0 and snapshot[3] == "COUNTDOWN":
             if self.clear_owned() is None:
+                self._timer_requested.emit(True)
                 self._emit_snapshot(snapshot)
             return
-        self._timer_requested.emit(preserve_owned)
+        self._timer_requested.emit(preserve_owned and snapshot[3] == "COUNTDOWN")
         self._emit_snapshot(snapshot)
 
     def reset_authority(self) -> None:
@@ -176,7 +180,7 @@ class ProductClipboardController(QObject):
         if not text:
             with self._lock:
                 return self._public_result(self._snapshot_locked())
-        if content_kind not in {"ACCOUNT", "PASSWORD", "TOTP", "RECOVERY_CODE"}:
+        if content_kind not in {"ACCOUNT", "PASSWORD", "TOTP", "RECOVERY_CODE", "NOTE_SELECTION"}:
             raise ValueError("unsupported M4 clipboard content kind")
         if QThread.currentThread() == self.thread():
             return self._copy_on_gui(text, content_kind, publication_token, cancelled)
@@ -243,7 +247,8 @@ class ProductClipboardController(QObject):
         cancelled: threading.Event | None,
     ) -> dict[str, object] | None:
         with self._lock:
-            if not self._publication_is_current_locked(publication_token, cancelled):
+            if (not self._publication_is_current_locked(publication_token, cancelled)
+                    or (content_kind == "NOTE_SELECTION" and self._session_epoch <= 0)):
                 return None
             mode = self._mode
             seconds = self._seconds
@@ -319,7 +324,6 @@ class ProductClipboardController(QObject):
             if not self._owned:
                 self._timer.stop()
                 return
-            mode = self._mode
             deadline = self._deadline
             previous = self._last_remaining
         if self._clipboard.is_owned_by_us() is False:
@@ -329,7 +333,7 @@ class ProductClipboardController(QObject):
             self._timer.stop()
             self._emit_snapshot(snapshot)
             return
-        if mode == "MANUAL":
+        if not deadline:
             return
         remaining = max(
             0,
@@ -337,7 +341,8 @@ class ProductClipboardController(QObject):
         )
         if remaining <= 0:
             result = self.clear_owned()
-            if result is None:
+            # 到期仍忙时继续定时重试。只在首次到期时通知界面，避免反复重建清空按钮。
+            if result is None and previous != 0:
                 with self._lock:
                     self._last_remaining = 0
                     snapshot = self._snapshot_locked()
@@ -360,7 +365,7 @@ class ProductClipboardController(QObject):
             self._page_epoch,
             self._session_epoch,
             self._content_kind,
-            self._mode,
+            "COUNTDOWN" if self._deadline else self._mode,
             self._last_remaining if self._owned else 0,
             self._owned,
         )

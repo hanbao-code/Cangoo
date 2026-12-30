@@ -950,7 +950,7 @@
     cancelFieldReads, runtime, appendStaticIcon, requestId, normalizedLongFields,
     recordFieldCharacterCount, recordFieldFits, showErrorToast, currentRecordForAction,
     isRevision, refreshControls, byId, setRuntimeText, showFixedToast, applyLocked,
-    readRecordField, showCompositeI18nToast, showI18nToast,
+    readRecordField, showCompositeI18nToast,
     clearSelectedDetails: (...args) => clearSelectedDetails(...args),
     renderM4Vault: (...args) => renderM4Vault(...args),
     resetVaultPagePosition: (...args) => resetVaultPagePosition(...args),

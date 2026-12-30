@@ -101,7 +101,7 @@
   "truth_sources": [
     {
       "path": "tests/reference/frontend/scope_matrix.json",
-      "sha256": "01e1c48838a94c595cb0dff591da72a872e9979618c14247d6b83fcf1f1a2a05"
+      "sha256": "2241f38fa0e6409c0619460254af264ec302e33fdf3c8b239b6c49058df7d794"
     },
     {
       "path": "../../docs/product/product_brief.md",
@@ -109,11 +109,11 @@
     },
     {
       "path": "../../docs/product/user_scenarios.md",
-      "sha256": "b4c60b50e92fd3c0b59a0a57391c622e21d8fa9b7e4b66e8b77f9df432d85cef"
+      "sha256": "6980c5b00071d612cd3440456d148170d4556aa4efb3642e0d883d34adf339e2"
     },
     {
       "path": "../../docs/decisions/product_decisions.md",
-      "sha256": "3fec3532fd73bfeef3df383e0d2a58656516abc4bf788ba390461c40bcfab75f"
+      "sha256": "90872795b858d22d58570548e870d1fac2853d8025998ee64fa2991b77ffbe44"
     },
     {
       "path": "../../docs/platforms/windows/webengine_security.md",
@@ -1304,7 +1304,8 @@
         "PASSWORD",
         "TOTP",
         "GENERATED_PASSWORD",
-        "RECOVERY_CODE"
+        "RECOVERY_CODE",
+        "NOTE_SELECTION"
       ]
     },
     "ClipboardMode": {

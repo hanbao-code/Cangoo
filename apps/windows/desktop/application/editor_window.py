@@ -1,4 +1,4 @@
-"""密码独立编辑窗口的最小原生边界。
+"""密码和记事独立编辑窗口的原生边界。
 
 本模块不拥有数据库或主会话；它只将一个已核对的主页面身份借给
 一个无父普通顶层窗口，并在窗口结束时回收本实例的请求与秘密。
@@ -69,16 +69,22 @@ from desktop.application.editor_chrome import (
 )
 
 
-_READ_EDITOR_PASSWORD_SELECTION = r"""
-JSON.stringify((() => {
+_READ_EDITOR_SELECTION = r"""
+JSON.stringify(((note, cutId) => {
   const active = document.activeElement;
-  if (!(active instanceof HTMLInputElement)) return {action: 'FALLBACK'};
-  if (active.id !== 'editor-password') return {action: 'FALLBACK'};
+  if (note) {
+    if (!((active instanceof HTMLInputElement && active.type === 'text' &&
+           active.id === 'note-editor-title-input') ||
+          (active instanceof HTMLTextAreaElement && active.id === 'note-editor-content')) ||
+        !document.hasFocus() || active.readOnly) return {action: 'NONE'};
+  } else if (!(active instanceof HTMLInputElement) || active.id !== 'editor-password') {
+    return {action: 'FALLBACK'};
+  }
   if (
     !active.isConnected || active.disabled ||
     active.getClientRects().length === 0 ||
     getComputedStyle(active).visibility !== 'visible' ||
-    !['password', 'text'].includes(active.type)
+    (!note && !['password', 'text'].includes(active.type))
   ) return {action: 'NONE'};
   const start = active.selectionStart;
   const end = active.selectionEnd;
@@ -86,67 +92,102 @@ JSON.stringify((() => {
       start < 0 || end <= start || end > active.value.length) {
     return {action: 'NONE'};
   }
-  return {
-    action: 'PASSWORD', start, end, valueLength: active.value.length,
-    text: active.value.slice(start, end),
-  };
-})())
+  const text = active.value.slice(start, end);
+  const valueLength = active.value.length;
+  if (cutId) {
+    // 只在隔离脚本里保留本次选区，确认时原生只传操作编号，不把正文拼进脚本。
+    globalThis.pdmPendingCut?.cancel();
+    const events = new AbortController();
+    const timer = setTimeout(cancel, 10000);
+    function cancel() {
+      clearTimeout(timer);
+      events.abort();
+      delete globalThis.pdmPendingCut;
+    }
+    for (const type of ['blur', 'input', 'compositionstart', 'pointerdown']) {
+      active.addEventListener(type, cancel, {signal: events.signal});
+    }
+    window.addEventListener('pagehide', cancel, {signal: events.signal});
+    globalThis.pdmPendingCut = {id: cutId, cancel, remove() {
+      cancel();
+      if (!document.hasFocus() || document.activeElement !== active ||
+          !active.isConnected || active.disabled || active.readOnly ||
+          !active.getClientRects().length || getComputedStyle(active).visibility !== 'visible' ||
+          active.selectionStart !== start || active.selectionEnd !== end ||
+          active.value.length !== valueLength || active.value.slice(start, end) !== text) return false;
+      // Qt 6.9 的网页编辑命令保留撤销历史并触发 input。不能使用会再次写剪贴板的 cut。
+      return document.execCommand('delete') && active.value.length === valueLength - (end - start);
+    }};
+  }
+  return {action: note ? 'NOTE_SELECTION' : 'PASSWORD', start, end, valueLength, text};
+})(%s, %d))
 """
 
 
-class _EditorPasswordCopyFilter(QObject):
-    """仅把已授权的编辑密码选区交给原生剪贴板控制器。"""
+class _EditorCopyFilter(QObject):
+    """按编辑窗种类限制原生复制入口。记事选区始终禁止普通复制和剪切。"""
+
+    _EVENTS = frozenset({
+        QEvent.Type.FocusOut, QEvent.Type.WindowDeactivate, QEvent.Type.Hide,
+        QEvent.Type.MouseButtonPress, QEvent.Type.InputMethod, QEvent.Type.TouchBegin,
+        QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress,
+    })
 
     def __init__(
         self,
         controller: "EditorWindowController",
         view: QWebEngineView,
         instance_id: str,
-        copy_password: Callable[[str], bool],
+        copy_selection: Callable[[str, str], bool],
+        *,
+        note: bool,
     ) -> None:
         super().__init__(view)
         self._controller = controller
         self._view = view
         self._instance_id = instance_id
-        self._copy_password = copy_password
+        self._copy_selection = copy_selection
+        self._note = note
         self._serial = 0
         self._pending = 0
+        self._cut_id = 0
 
     def invalidate(self) -> None:
         self._serial += 1
         self._pending = 0
+        if self._cut_id:
+            cut_id, self._cut_id = self._cut_id, 0
+            if isValid(self._view):
+                self._view.page().runJavaScript(
+                    f"if (globalThis.pdmPendingCut?.id === {cut_id}) globalThis.pdmPendingCut.cancel();",
+                    QWebEngineScript.ScriptWorldId.ApplicationWorld,
+                )
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
-        if watched is not self._view:
-            return False
         event_type = event.type()
-        if event_type in {
-            QEvent.Type.FocusOut,
-            QEvent.Type.WindowDeactivate,
-            QEvent.Type.MouseButtonPress,
-        }:
+        if event_type not in self._EVENTS:
+            return False
+        # Chromium 把按键交给焦点代理。只在外层 view 上拦截会漏掉编辑框的按键。
+        if watched is not self._view and watched is not self._view.focusProxy():
+            return False
+        if not isinstance(event, QKeyEvent):
             self.invalidate()
             return False
-        if (
-            event_type == QEvent.Type.ShortcutOverride
-            and isinstance(event, QKeyEvent)
-            and event.matches(QKeySequence.StandardKey.Copy)
-            and self._view.hasFocus()
-        ):
+        cut = self._note and event.matches(QKeySequence.StandardKey.Cut)
+        if not cut and not event.matches(QKeySequence.StandardKey.Copy):
+            if event_type == QEvent.Type.KeyPress:
+                self.invalidate()
+            return False
+        if event_type == QEvent.Type.ShortcutOverride:
+            # 只 accept 而继续传给网页会让 Qt 再执行一次默认复制。
             event.accept()
-            return False
-        if event_type != QEvent.Type.KeyPress or not isinstance(event, QKeyEvent):
-            return False
-        if not event.matches(QKeySequence.StandardKey.Copy):
-            self.invalidate()
-            return False
-        if event.isAutoRepeat() or not self._view.hasFocus():
-            return False
-        self._request_copy()
+            return True
         event.accept()
+        if not event.isAutoRepeat() and self._view.hasFocus():
+            self._request_copy(cut=cut)
         return True
 
-    def _request_copy(self) -> None:
+    def _request_copy(self, *, cut: bool = False) -> None:
         if self._pending or not self._controller._copy_is_current(
             self._instance_id, self._view
         ):
@@ -154,40 +195,34 @@ class _EditorPasswordCopyFilter(QObject):
         self._serial += 1
         serial = self._serial
         self._pending = serial
+        self._cut_id = serial if self._note and cut else 0
         try:
             self._view.page().runJavaScript(
-                _READ_EDITOR_PASSWORD_SELECTION,
+                _READ_EDITOR_SELECTION % ("true" if self._note else "false", self._cut_id),
                 QWebEngineScript.ScriptWorldId.ApplicationWorld,
                 lambda result: self._complete_copy(serial, result),
             )
         except Exception:
             if self._pending == serial:
-                self._pending = 0
+                self.invalidate()
 
     def _complete_copy(self, serial: int, result: object) -> None:
-        if self._pending == serial:
-            self._pending = 0
-        if isinstance(result, str):
-            try:
-                result = json.loads(result)
-            except (ValueError, RecursionError):
-                return
         try:
+            if isinstance(result, str):
+                result = json.loads(result)
             if (
-                serial != self._serial
-                or not self._view.hasFocus()
-                or not self._controller._copy_is_current(
-                    self._instance_id, self._view
-                )
+                self._pending != serial
+                or not self._current(serial)
                 or not isinstance(result, dict)
             ):
                 return
-            if result.get("action") == "FALLBACK" and set(result) == {"action"}:
+            if not self._note and result == {"action": "FALLBACK"}:
                 self._view.page().triggerAction(QWebEnginePage.WebAction.Copy)
                 return
+            kind = "NOTE_SELECTION" if self._note else "PASSWORD"
             if set(result) != {
                 "action", "start", "end", "valueLength", "text"
-            } or result.get("action") != "PASSWORD":
+            } or result.get("action") != kind:
                 return
             start = self._integer(result.get("start"))
             end = self._integer(result.get("end"))
@@ -204,8 +239,23 @@ class _EditorPasswordCopyFilter(QObject):
                 or len(text.encode("utf-16-le", errors="surrogatepass")) // 2
                 != end - start
             ):
+                if self._note:
+                    self._note_feedback(serial, "FAILED")
                 return
-            if not self._copy_password(text):
+            copied = self._copy_selection(text, kind)
+            if not self._current(serial):
+                return
+            if self._note:
+                if copied and self._cut_id == serial:
+                    self._view.page().runJavaScript(
+                        f"globalThis.pdmPendingCut?.id === {serial} && globalThis.pdmPendingCut.remove();",
+                        QWebEngineScript.ScriptWorldId.ApplicationWorld,
+                        lambda removed: self._note_feedback(serial, "OK" if removed is True else "COPIED_ONLY"),
+                    )
+                    self._cut_id = 0
+                else:
+                    self._note_feedback(serial, "OK" if copied else "FAILED")
+            elif not copied:
                 self._view.page().runJavaScript(
                     "window.pdmEditorRuntime?.showClipboardUnavailableV1?.();"
                 )
@@ -214,6 +264,20 @@ class _EditorPasswordCopyFilter(QObject):
         finally:
             if isinstance(result, dict):
                 result["text"] = ""
+            if self._pending == serial:
+                self._pending = 0
+                if self._cut_id == serial:
+                    self.invalidate()
+
+    def _current(self, serial: int) -> bool:
+        return (serial == self._serial and isValid(self._view)
+                and self._controller._copy_is_current(self._instance_id, self._view))
+
+    def _note_feedback(self, serial: int, status: str) -> None:
+        if self._current(serial):
+            self._view.page().runJavaScript(
+                f"window.pdmNoteEditorRuntime?.clipboardResultV1?.('{status}');"
+            )
 
     @staticmethod
     def _integer(value: object) -> int | None:
@@ -1330,7 +1394,7 @@ class EditorWindowController(QObject):
         *,
         authority: Callable[[], tuple[int, int]],
         renderer_failed: Callable[[], None],
-        copy_password: Callable[[str], bool],
+        copy_selection: Callable[[str, str], bool],
         clone_generated_prefill: (
             Callable[[str, int], dict[str, object] | None] | None
         ) = None,
@@ -1345,7 +1409,7 @@ class EditorWindowController(QObject):
         self._adapter = adapter
         self._authority = authority
         self._renderer_failed = renderer_failed
-        self._copy_password = copy_password
+        self._copy_selection = copy_selection
         self._clone_generated_prefill = clone_generated_prefill
         self._view_factory = view_factory
         self._note_view_factory = note_view_factory or view_factory
@@ -1363,7 +1427,7 @@ class EditorWindowController(QObject):
         self._projection = ("DARK", "ZH", "100", {})
         self._channel: QWebChannel | None = None
         self._sensitive_dom: SensitiveDomController | None = None
-        self._copy_filter: _EditorPasswordCopyFilter | None = None
+        self._copy_filter: _EditorCopyFilter | None = None
         self._last_geometry: dict[str, QRect] = {}
         self._close_check_serial = 0
         self._close_check_pending = False
@@ -1608,13 +1672,14 @@ class EditorWindowController(QObject):
         self._channel = channel
         self._sensitive_dom = sensitive_dom
         if isinstance(window.view, QWebEngineView):
-            self._copy_filter = _EditorPasswordCopyFilter(
+            self._copy_filter = _EditorCopyFilter(
                 self,
                 window.view,
                 instance_id,
-                self._copy_password,
+                self._copy_selection,
+                note=mode in {"NOTE_CREATE", "NOTE_EDIT"},
             )
-            window.view.installEventFilter(self._copy_filter)
+            QApplication.instance().installEventFilter(self._copy_filter)
         self._intent_id = intent_id
         self._instance_id = instance_id
         self._record_id = record_id
@@ -2118,8 +2183,13 @@ class EditorWindowController(QObject):
         return (
             self._bridge is not None
             and self._window is not None
+            and self._authority() == (self._bridge._page_epoch, self._bridge._session_epoch)
             and self._instance_id == instance_id
+            and not self._retiring_instance_id
+            and not self._saving
+            and not self._confirmation_token
             and self._window.view is view
+            and view.isEnabled()
             and view.hasFocus()
         )
 
@@ -2132,9 +2202,8 @@ class EditorWindowController(QObject):
         view = window.view
         copy_filter = self._copy_filter
         if copy_filter is not None:
+            QApplication.instance().removeEventFilter(copy_filter)
             copy_filter.invalidate()
-            if isinstance(view, QWebEngineView):
-                view.removeEventFilter(copy_filter)
         self._copy_filter = None
         if isinstance(view, QWebEngineView):
             page = view.page()

@@ -5,7 +5,7 @@ const createProductRecordAccess = ({
   cancelFieldReads, runtime, appendStaticIcon, requestId, normalizedLongFields,
   recordFieldCharacterCount, recordFieldFits, showErrorToast, currentRecordForAction, isRevision,
   refreshControls, byId, setRuntimeText, showFixedToast, applyLocked, readRecordField,
-  showCompositeI18nToast, showI18nToast, clearSelectedDetails, renderM4Vault,
+  showCompositeI18nToast, clearSelectedDetails, renderM4Vault,
   resetVaultPagePosition, requestVaultPage,
 }) => {
   function releaseActiveReveal(reason = 'manual_hide') {
@@ -86,10 +86,10 @@ const createProductRecordAccess = ({
     };
   }
 
-  function normalizeClipboardResult(result) {
+  function normalizeClipboardResult(result, allowRetry = false) {
     if (
       !result ||
-      !['NONE', 'ACCOUNT', 'PASSWORD', 'TOTP', 'GENERATED_PASSWORD', 'RECOVERY_CODE'].includes(
+      !['NONE', 'ACCOUNT', 'PASSWORD', 'TOTP', 'GENERATED_PASSWORD', 'RECOVERY_CODE', 'NOTE_SELECTION'].includes(
         result.contentKind,
       ) ||
       typeof result.owned !== 'boolean' ||
@@ -110,7 +110,7 @@ const createProductRecordAccess = ({
           result.contentKind === 'NONE' ||
           (
             result.mode === 'COUNTDOWN' &&
-            result.remainingSeconds < 1
+            result.remainingSeconds < 1 && !allowRetry
           ) ||
           (
             result.mode === 'MANUAL' &&
@@ -300,10 +300,14 @@ const createProductRecordAccess = ({
           runtime.clipboardRemaining <= 5 ? 'danger' : ''
         }`
       ).trim();
-      value.textContent = t('status.clipboard.countdown').replace(
-        '{n}',
-        String(runtime.clipboardRemaining),
-      );
+      if (runtime.clipboardRemaining === 0) {
+        setRuntimeText(value, '', '剪贴板清空失败，正在重试', 'Retrying clipboard clear');
+      } else {
+        value.textContent = t('status.clipboard.countdown').replace(
+          '{n}',
+          String(runtime.clipboardRemaining),
+        );
+      }
     } else {
       setRuntimeText(
         value,
@@ -530,6 +534,7 @@ const createProductRecordAccess = ({
     runtime.pendingClipboardClear = '';
     if (errorCode !== 'OK') {
       handleRecordActionError(errorCode);
+      refreshControls();
       return;
     }
     const clipboard = normalizeClipboardResult(result);
@@ -539,6 +544,7 @@ const createProductRecordAccess = ({
       clipboard.contentKind !== 'NONE'
     ) {
       handleRecordActionError('INTERNAL_FAILURE');
+      refreshControls();
       return;
     }
     runtime.clipboardKind = clipboard.contentKind;
@@ -546,7 +552,7 @@ const createProductRecordAccess = ({
     runtime.clipboardRemaining = clipboard.remainingSeconds;
     runtime.clipboardOwned = clipboard.owned;
     renderClipboardState();
-    showI18nToast('status.clipboard.cleared', 'info');
+    showFixedToast('本次复制的内容已不在剪贴板中', 'The copied text is no longer on the clipboard.');
     refreshControls();
   }
 
@@ -612,12 +618,13 @@ const createProductRecordAccess = ({
     if (pageEpoch !== runtime.pageEpoch || (!sessionClipboard && !generatedClipboard)) {
       return;
     }
+    // 到期时系统可能正忙。只允许状态通知携带待重试的 0 秒，复制回执仍须有有效期限。
     const clipboard = normalizeClipboardResult({
       contentKind,
       owned,
       mode,
       remainingSeconds,
-    });
+    }, true);
     if (!clipboard) {
       if (sessionClipboard) applyLocked('session_invalidated');
       return;

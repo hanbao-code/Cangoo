@@ -387,6 +387,10 @@ class RequestBoundary:
             self._remember_tombstone(pending)
             self._safe_discard_pending(pending, completion)
             return
+        if pending.cancel_requested and completion.command_id is CommandId.C53 and completion.error_code == "OK":
+            # 预览已登记但尚未送到子窗。清掉票据，仍须给窗口一次结算才能结束等待。
+            self._safe_discard_pending(pending, completion)
+            completion = replace(completion, error_code="CANCELLED", result=None)
         if (
             pending.cancel_requested
             and completion.error_code == "OK"
@@ -777,7 +781,7 @@ class RequestBoundary:
             envelope.result,
             reason="queued_completion_revoked",
         )
-        if envelope.command_id in {CommandId.C57, CommandId.C60, CommandId.C81}:
+        if envelope.command_id in {CommandId.C53, CommandId.C57, CommandId.C60, CommandId.C81}:
             self._safe_discard(
                 AdapterCompletion(
                     command_id=envelope.command_id,
@@ -1386,8 +1390,8 @@ class RequestBoundary:
             return "REQUESTED"
         state = self._adapter.cancel(target.request)
         self._catalog.validate_value("CancelState", state)
-        # 同步计算已结束不等于结果已交付，比较读取仍可取消其待交付结果。
-        if state == "TOO_LATE" and target.spec.command_id in {CommandId.C57, CommandId.C81}:
+        # 已经算完但仍在排队交付的预览和比较字段可以丢弃，正式提交不在此列。
+        if state == "TOO_LATE" and target.spec.command_id in {CommandId.C53, CommandId.C57, CommandId.C81}:
             state = "REQUESTED"
         if state == "REQUESTED":
             target.cancel_requested = True

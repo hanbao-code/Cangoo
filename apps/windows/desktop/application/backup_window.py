@@ -77,9 +77,9 @@ class BackupWindowBridge(BackupBridgeSurface):
 
     @Slot()
     def presentReadyV1(self):
-        if self._controller.bridge is self and self._controller.window is not None:
-            self._controller.window.reveal_view()
-            self._controller._queue_surface_refresh(self._controller.window)
+        if self._controller.bridge is self:
+            self._controller._view_ready = True
+            self._controller._show_ready_view()
 
     @Slot()
     def requestCloseV1(self):
@@ -115,6 +115,7 @@ class BackupWindowController(QObject):
         self._renderer_failed = renderer_failed
         self.window = None
         self.bridge = None
+        self._view_ready = False
         self._channel = None
         self._sensitive_dom = None
         self._geometry = QRect()
@@ -222,7 +223,19 @@ class BackupWindowController(QObject):
         if self.bridge is not None:
             self.bridge.projectionChangedV1.emit(dict(self.projection))
 
+    def _show_ready_view(self):
+        window, bridge = self.window, self.bridge
+        if (not self._view_ready or window is None or bridge is None or window.isMinimized()
+                or not window.isEnabled() or not window.view.isEnabled()):
+            return
+        page, session = self._authority()
+        if min(page, session) <= 0 or (page, session) != (bridge.active_page_epoch, bridge.active_session_epoch):
+            return
+        window.reveal_view()
+        self._queue_surface_refresh(window)
+
     def conceal(self):
+        self._view_ready = False
         self._cancel_surface_refresh()
         if self.window is not None:
             self.window.view.setEnabled(False)
@@ -359,10 +372,14 @@ class BackupWindowController(QObject):
             return False
         window = self.window
         if watched is window:
-            if event.type() == QEvent.Type.Hide or (
-                event.type() == QEvent.Type.WindowStateChange and window.isMinimized()
-            ):
+            if event.type() == QEvent.Type.WindowStateChange and window.isMinimized():
+                # Windows 可能在最小化时紧接着派发 Show。显式隐藏子控件，避免网页重读比较字段。
                 self._cancel_surface_refresh()
+                window.view.hide()
+            elif event.type() == QEvent.Type.Hide:
+                self._cancel_surface_refresh()
+            elif event.type() == QEvent.Type.WindowStateChange and window.view.isHidden():
+                self._show_ready_view()
             elif event.type() in {QEvent.Type.Show, QEvent.Type.WinIdChange, QEvent.Type.Resize, QEvent.Type.WindowStateChange}:
                 self._queue_surface_refresh(window)
         elif watched is self._surface_refresh_handle and event.type() == QEvent.Type.Expose:

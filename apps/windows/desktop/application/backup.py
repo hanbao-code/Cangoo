@@ -164,11 +164,8 @@ class BackupPreview:
 @dataclass(frozen=True, slots=True)
 class BackupPreviewDraft:
     selection: BackupSelection | None
-    digest: str
-    payload: dict[str, object]
-    current_records: tuple[dict[str, object], ...]
-    retry_identity: str
-    current_notes: tuple[dict[str, object], ...] = ()
+    preview: BackupPreview
+    result: dict[str, object]
 
 
 @dataclass(slots=True)
@@ -180,6 +177,43 @@ class _BackupRead:
 
 class BackupRejected(ValueError):
     pass
+
+
+def _preview_identity(
+    digest: str, source: tuple[int, ...] | str, database: tuple[int, ...],
+    bindings: list, note_groups: dict[str, list[dict]], revision_key: bytes, guard: Callable[[], None],
+) -> str:
+    """按原 JSON 顺序分批计算重试标识，避免一次编码整库阻塞取消。"""
+    fingerprint = hashlib.blake2s(key=revision_key, digest_size=16)
+    encode = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode
+
+    def add_list(rows: list) -> None:
+        # 同一标题下可能有成千上万篇正文。只拼接数组边界，字符串和记录仍由 JSON 编码器处理。
+        batch_size = 64
+        if len(rows) <= batch_size:
+            fingerprint.update(encode(rows).encode("utf-8"))
+            return
+        fingerprint.update(b"[")
+        for start in range(0, len(rows), batch_size):
+            guard()
+            if start:
+                fingerprint.update(b",")
+            fingerprint.update(encode(rows[start:start + batch_size])[1:-1].encode("utf-8"))
+        fingerprint.update(b"]")
+
+    fingerprint.update(encode([digest, source, database])[:-1].encode("utf-8"))
+    fingerprint.update(b",")
+    add_list(bindings)
+    fingerprint.update(b",{")
+    for index, key in enumerate(sorted(note_groups)):
+        guard()
+        if index:
+            fingerprint.update(b",")
+        fingerprint.update(encode(key).encode("utf-8"))
+        fingerprint.update(b":")
+        add_list(note_groups[key])
+    fingerprint.update(b"}]")
+    return fingerprint.hexdigest()
 
 
 @dataclass(slots=True)
@@ -401,81 +435,113 @@ class BackupController:
         if value.kind == "DESTINATION" and value.expires_at > self._clock():
             self._selections[value.ticket] = value
 
-    def install_preview(self, draft: BackupPreviewDraft) -> dict[str, object]:
-        if draft.selection is None:
-            raise BackupRejected("INVALID_ARGUMENT")
-        selection = self.selection(
-            draft.selection.ticket,
-            "SOURCE",
-            draft.selection.page_epoch,
-            draft.selection.session_epoch,
-            consume=False,
-        )
-        if file_identity(selection.path) != selection.identity:
-            raise BackupRejected("SELECTION_EXPIRED")
-        return self._install_preview(draft, selection.page_epoch, selection.session_epoch, selection)
+    @staticmethod
+    def prepare_preview(
+        selection: BackupSelection | None,
+        digest: str,
+        payload: dict[str, object],
+        rows: list[dict],
+        notes: list[dict],
+        database_identity: tuple[int, ...],
+        revision_key: bytes,
+        guard: Callable[[], None],
+    ) -> BackupPreviewDraft:
+        """后台只处理本轮快照。页和会话为零的草稿不在可使用的预览表中。"""
+        by_name = {}
+        for row in rows:
+            guard()
+            by_name[row["platform"]] = row
+        bindings = []
+        for item in payload["passwords"]:
+            guard()
+            if item["platform"] in by_name:
+                bindings.append([item["platform"], by_name[item["platform"]], item])
+        note_groups = backup_note_groups(notes, payload["notes"], guard=guard)
+        guard()
+        source = selection.identity if selection else "RECEIVED_SNAPSHOT"
+        retry_identity = _preview_identity(digest, source, database_identity, bindings, note_groups, revision_key, guard)
+        del bindings
 
-    def install_received_preview(self, draft: BackupPreviewDraft, page_epoch: int, session_epoch: int) -> dict[str, object]:
-        if draft.selection is not None or page_epoch <= 0 or session_epoch <= 0:
-            raise BackupRejected("INVALID_ARGUMENT")
-        return self._install_preview(draft, page_epoch, session_epoch, None)
-
-    def _install_preview(self, draft: BackupPreviewDraft, page_epoch: int, session_epoch: int,
-                         selection: BackupSelection | None) -> dict[str, object]:
-        by_name = {
-            str(row["platform"]): dict(row)
-            for row in draft.current_records
-        }
         conflicts = []
-        for index, item in enumerate(draft.payload["passwords"]):
+        password_conflicts = note_conflicts = 0
+        for index, item in enumerate(payload["passwords"]):
+            guard()
             current = by_name.get(item["platform"], {})
             identical = bool(current) and backup_password_content(current) == backup_password_content(item)
+            status = "IDENTICAL" if identical else "CONFLICT" if current else "NEW"
+            password_conflicts += status == "CONFLICT"
             conflicts.append(BackupConflict(
-                hashlib.blake2s(f"{draft.retry_identity}:{index}:{item['platform']}".encode("utf-8"), digest_size=16).hexdigest(),
+                hashlib.blake2s(f"{retry_identity}:{index}:{item['platform']}".encode("utf-8"), digest_size=16).hexdigest(),
                 item["platform"], current, item,
                 decision="SKIP" if identical else "UNDECIDED", source_index=index,
-                status="IDENTICAL" if identical else "CONFLICT" if current else "NEW",
-                target_selected=bool(current),
+                status=status, target_selected=bool(current),
             ))
-        note_groups = backup_note_groups(list(draft.current_notes), draft.payload["notes"])
-        identical_notes = backup_identical_note_targets(list(draft.current_notes), draft.payload["notes"])
+
+        identical_notes = backup_identical_note_targets(notes, payload["notes"], guard=guard)
+        # 目标 ID 在本库唯一。只为有精确匹配的来源找位置，不为每条来源重新扫描同名组。
+        positions = {}
+        if identical_notes:
+            for candidates in note_groups.values():
+                for position, row in enumerate(candidates):
+                    guard()
+                    positions[row["id"]] = position
         incoming_counts: dict[str, int] = {}
-        for item in draft.payload["notes"]:
+        for item in payload["notes"]:
+            guard()
             key = similar_name_key(item["title"])
             incoming_counts[key] = incoming_counts.get(key, 0) + 1
-        for index, item in enumerate(draft.payload["notes"]):
+        for index, item in enumerate(payload["notes"]):
+            guard()
             key = similar_name_key(item["title"])
             candidates = note_groups[key]
             identical_id = identical_notes.get(index)
             selected = identical_id is not None or len(candidates) == 1
-            target_index = next((position for position, row in enumerate(candidates) if row["id"] == identical_id), 0)
+            target_index = positions[identical_id] if identical_id is not None else 0
             status = "IDENTICAL" if identical_id is not None else "CONFLICT" if candidates or incoming_counts[key] > 1 else "NEW"
+            note_conflicts += status == "CONFLICT"
             conflicts.append(BackupConflict(
-                hashlib.blake2s(f"{draft.retry_identity}:note:{index}".encode(), digest_size=16).hexdigest(),
+                hashlib.blake2s(f"{retry_identity}:note:{index}".encode(), digest_size=16).hexdigest(),
                 item["title"], candidates[target_index] if selected else {}, item,
                 decision="SKIP" if identical_id is not None else "UNDECIDED",
                 kind="NOTE", source_index=index, candidates=candidates, target_index=target_index,
                 status=status, target_selected=selected,
             ))
-        ticket = secrets.token_urlsafe(24)
+        guard()
         preview = BackupPreview(
-            ticket,
-            page_epoch,
-            session_epoch,
+            secrets.token_urlsafe(24), 0, 0,
             selection.ticket if selection else "",
             selection.path if selection else None,
             selection.identity if selection else None,
-            draft.digest,
-            draft.retry_identity,
-            draft.payload,
-            conflicts,
-            note_groups,
-            set(identical_notes.values()),
+            digest, retry_identity, payload, conflicts, note_groups, set(identical_notes.values()),
             received_snapshot=selection is None,
         )
-        # 认证及快照构造完成时仍须持有原选文件资格，不能复活过期票据。
+        result = {
+            "previewTicket": preview.ticket,
+            "backupLabel": selection.path.name if selection else "Device transfer",
+            "passwordCount": len(payload["passwords"]),
+            "legacyRecoveryMissing": payload["version"] == 1 and bool(payload["passwords"]),
+            "noteCount": len(payload["notes"]),
+            "conflictCount": password_conflicts + note_conflicts,
+            "passwordConflictCount": password_conflicts,
+            "noteConflictCount": note_conflicts,
+            "retryIdentity": retry_identity,
+            "expiresInMs": 0,
+            "summary": BackupController._import_summary(preview),
+        }
+        guard()
+        return BackupPreviewDraft(selection, preview, result)
+
+    def install_preview(self, draft: BackupPreviewDraft, page_epoch: int, session_epoch: int,
+                        selection: BackupSelection | None) -> dict[str, object]:
+        """持锁核对本次请求的来源并发布，不在这里遍历新快照。"""
+        preview = draft.preview
+        if (page_epoch <= 0 or session_epoch <= 0 or preview.page_epoch or preview.session_epoch
+                or selection is not draft.selection or preview.received_snapshot != (selection is None)):
+            raise BackupRejected("INVALID_ARGUMENT")
         if selection is not None:
-            self.selection(selection.ticket, "SOURCE", page_epoch, session_epoch, consume=False)
+            if (file_identity(selection.path) != selection.identity
+                    or self.selection(selection.ticket, "SOURCE", page_epoch, session_epoch, consume=False) is not selection):
+                raise BackupRejected("SELECTION_EXPIRED")
         self._drop_previews(
             lambda value: value.page_epoch == page_epoch and value.session_epoch == session_epoch
         )
@@ -483,21 +549,10 @@ class BackupController:
             key: value for key, value in self._retry_sources.items()
             if selection is None or value != selection.ticket
         }
-        self._previews[ticket] = preview
+        preview.page_epoch, preview.session_epoch = page_epoch, session_epoch
+        self._previews[preview.ticket] = preview
         self._clear_reads()
-        return {
-            "previewTicket": ticket,
-            "backupLabel": selection.path.name if selection else "Device transfer",
-            "passwordCount": len(draft.payload["passwords"]),
-            "legacyRecoveryMissing": draft.payload["version"] == 1 and bool(draft.payload["passwords"]),
-            "noteCount": len(draft.payload["notes"]),
-            "conflictCount": sum(value.status == "CONFLICT" for value in conflicts),
-            "passwordConflictCount": sum(value.kind == "PASSWORD" and value.status == "CONFLICT" for value in conflicts),
-            "noteConflictCount": sum(value.kind == "NOTE" and value.status == "CONFLICT" for value in conflicts),
-            "retryIdentity": draft.retry_identity,
-            "expiresInMs": 0,
-            "summary": self._import_summary(preview),
-        }
+        return draft.result
 
     def begin_preview(self, source_ticket: str) -> None:
         self._drop_previews(
@@ -910,6 +965,7 @@ class BackupController:
                 row.clear()
             rows.clear()
         preview.note_groups.clear()
+        preview.reserved_note_ids.clear()
 
     def _remaining_ms(self, expires_at: float) -> int:
         return max(0, min(BACKUP_TTL_MS, int((expires_at - self._clock()) * 1000)))

@@ -22,7 +22,7 @@ import time
 from typing import Callable, Protocol
 
 from core.config import ConfigManager, DEFAULT_SETTINGS
-from core.backup import BackupError, decrypt_backup_v2, encrypt_backup_v2, backup_note_groups, similar_name_key
+from core.backup import BackupError, decrypt_backup_v2, encrypt_backup_v2, similar_name_key
 from core.database import (
     ChangeKeyResult,
     ChangeKeyStatus,
@@ -5211,6 +5211,8 @@ class ApplicationAdapter:
     ) -> _BackupWorkerResult:
         if type(password) is not str:
             return _BackupWorkerResult("INVALID_ARGUMENT")
+        if cancelled.is_set():
+            return _BackupWorkerResult("CANCELLED")
         try:
             envelope, digest = read_backup_file(selection)
             if cancelled.is_set():
@@ -5233,50 +5235,27 @@ class ApplicationAdapter:
     @staticmethod
     def _preview_payload(database: DatabaseService, selection: BackupSelection | None, revision_key: bytes,
                          payload: dict[str, object], digest: str, cancelled: threading.Event) -> _BackupWorkerResult:
-        if cancelled.is_set():
-            return _BackupWorkerResult("CANCELLED")
-        rows = database.get_all_passwords()
-        if database.last_error:
-            return _BackupWorkerResult(ApplicationAdapter._database_core_error(database))
-        if cancelled.is_set():
-            return _BackupWorkerResult("CANCELLED")
-        by_name = {str(row["platform"]): row for row in rows}
-        notes = database.get_all_notes() if payload["notes"] else []
-        if database.last_error:
-            return _BackupWorkerResult(ApplicationAdapter._database_core_error(database))
-        bindings = [
-            [item["platform"], by_name[str(item["platform"])], item]
-            for item in payload["passwords"]
-            if str(item["platform"]) in by_name
-        ]
-        retry_source = json.dumps(
-            [
-                digest,
-                selection.identity if selection is not None else "RECEIVED_SNAPSHOT",
-                database.opened_file_identity,
-                bindings,
-                backup_note_groups(notes, payload["notes"]),
-            ],
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        retry_identity = hashlib.blake2s(
-            retry_source,
-            key=revision_key,
-            digest_size=16,
-        ).hexdigest()
-        return _BackupWorkerResult(
-            "OK",
-            preview_draft=BackupPreviewDraft(
-                selection,
-                digest,
-                payload,
-                tuple(dict(row) for row in rows),
-                retry_identity,
-                tuple(notes),
-            ),
-        )
+        def guard() -> None:
+            if cancelled.is_set():
+                raise BackupRejected("CANCELLED")
+
+        try:
+            guard()
+            rows = database.get_all_passwords(should_cancel=cancelled.is_set)
+            guard()
+            if database.last_error:
+                return _BackupWorkerResult(ApplicationAdapter._database_core_error(database))
+            notes = database.get_all_notes(should_cancel=cancelled.is_set) if payload["notes"] else []
+            guard()
+            if database.last_error:
+                return _BackupWorkerResult(ApplicationAdapter._database_core_error(database))
+            draft = BackupController.prepare_preview(
+                selection, digest, payload, rows, notes, database.opened_file_identity, revision_key, guard,
+            )
+            return _BackupWorkerResult("OK", preview_draft=draft)
+        except BackupRejected as exc:
+            payload.clear()
+            return _BackupWorkerResult(str(exc))
 
     @staticmethod
     def _import_backup(
@@ -5341,18 +5320,20 @@ class ApplicationAdapter:
                     self._scrub_backup_worker_result(result)
                     return
                 operation = candidate
-                if (operation.command_id in {CommandId.C88, CommandId.C89}
-                        and operation.database is self._database and not operation.database.bound_identity_is_current()):
+                checks_target = operation.command_id in {CommandId.C53, CommandId.C88, CommandId.C89}
+                if (checks_target and operation.database is self._database
+                        and not operation.database.bound_identity_is_current()):
                     self._release_session_locked()
                 stale = (
                     self._closed
-                    or (operation.native_transfer or operation.command_id in {CommandId.C88, CommandId.C89}) and operation.cancelled.is_set()
+                    or (operation.native_transfer or checks_target) and operation.cancelled.is_set()
                     or operation.page_epoch not in self._valid_pages
                     or operation.session_epoch != self._session_epoch
                     or operation.database is not self._database
                 )
                 if stale and not operation.commit_started:
-                    self._scrub_backup_worker_result(result)
+                    if operation.command_id is CommandId.C53 and operation.selection is not None:
+                        self._backup.discard_selection(operation.selection.ticket)
                     completion = AdapterCompletion(
                         operation.command_id,
                         operation.request_id,
@@ -5375,7 +5356,6 @@ class ApplicationAdapter:
                         self._backup.discard_selection(
                             operation.selection.ticket
                         )
-                    self._scrub_backup_worker_result(result)
                     completion = AdapterCompletion(
                         operation.command_id,
                         operation.request_id,
@@ -5396,16 +5376,15 @@ class ApplicationAdapter:
                         completion = AdapterCompletion(operation.command_id, operation.request_id, operation.token, "OK", result=value.page())
                         result.selection_update = None
                     except BackupRejected as exc:
-                        self._scrub_backup_worker_result(result)
                         completion = AdapterCompletion(operation.command_id, operation.request_id, operation.token, str(exc))
                 elif operation.command_id is CommandId.C53:
                     try:
-                        preview_result = (
-                            self._backup.install_received_preview(result.preview_draft, operation.page_epoch, operation.session_epoch)
-                            if operation.native_transfer else self._backup.install_preview(result.preview_draft)
+                        preview_result = self._backup.install_preview(
+                            result.preview_draft, operation.page_epoch, operation.session_epoch, operation.selection,
                         )
                     except BackupRejected as exc:
-                        self._scrub_backup_worker_result(result)
+                        if operation.selection is not None:
+                            self._backup.discard_selection(operation.selection.ticket)
                         completion = AdapterCompletion(
                             operation.command_id,
                             operation.request_id,
@@ -5413,6 +5392,7 @@ class ApplicationAdapter:
                             str(exc),
                         )
                     else:
+                        result.preview_draft = None
                         completion = AdapterCompletion(
                             operation.command_id,
                             operation.request_id,
@@ -5448,6 +5428,9 @@ class ApplicationAdapter:
                             completion.error_code == "DATABASE_IO_FAILED"
                         ),
                     )
+            # 丢弃晚到的大预览也会遍历记录，不占用取消和锁库需要的锁。
+            if completion.error_code != "OK":
+                self._scrub_backup_worker_result(result)
             operation.complete(completion)
         finally:
             if operation is not None:
@@ -5461,11 +5444,8 @@ class ApplicationAdapter:
             result.selection_update = None
         draft = result.preview_draft
         if draft is not None:
-            draft.payload.clear()
-            for row in draft.current_records:
-                row.clear()
-            for row in draft.current_notes:
-                row.clear()
+            BackupController._destroy_preview(draft.preview)
+            draft.result.clear()
             result.preview_draft = None
         if result.result is not None:
             result.result.clear()

@@ -420,6 +420,9 @@ class DirectTransferController(QObject):
     def _receive(self, run, data):
         if not self._current(run) or self._protocol is None:
             return
+        if self._transfer_expired(self._clock()):
+            self._transport_failed(run, "TIMEOUT")
+            return
         try:
             self._consume(self._protocol.receive(data))
         except DirectTransferError as error:
@@ -499,6 +502,8 @@ class DirectTransferController(QObject):
 
     def _progress(self, amount):
         previous = self._state["transferredBytes"]
+        if amount <= previous:
+            return
         self._state["transferredBytes"] = amount
         self._last_progress = self._clock()
         total = max(1, self._state["totalBytes"])
@@ -533,6 +538,10 @@ class DirectTransferController(QObject):
 
     def _drained(self, run):
         if not self._current(run):
+            return
+        # 系统写入完成和定时器都可能排队。先检查上一段进展，不能用迟到的完成通知续期。
+        if self._transfer_expired(self._clock()):
+            self._transport_failed(run, "TIMEOUT")
             return
         self._writing = False
         if self._handed_over and not self._outbound:
@@ -625,15 +634,18 @@ class DirectTransferController(QObject):
                 self._discard_completion(completion)
             self._fail("INTERNAL_FAILURE")
 
+    def _transfer_expired(self, now):
+        return self._transfer_started is not None and (
+            now - self._transfer_started >= 1800
+            or self._state.get("phase") == "TRANSFERRING" and now - self._last_progress >= 30
+        )
+
     def check_deadlines(self):
         if not self._current():
             self.close()
             return
         now = self._clock()
-        expired = bool(self._auth_deadline is not None and now >= self._auth_deadline)
-        expired = expired or bool(self._transfer_started is not None and now - self._transfer_started >= 1800)
-        expired = expired or bool(self._state.get("phase") == "TRANSFERRING" and now - self._last_progress >= 30)
-        if expired:
+        if (self._auth_deadline is not None and now >= self._auth_deadline) or self._transfer_expired(now):
             self._transport_failed(self._run, "TIMEOUT")
         elif self._state.get("phase") == "WAITING" and self._state.get("transport") == "LAN":
             addresses = self._receiving_addresses()

@@ -320,6 +320,27 @@ bool CurrentIdentityMatches() noexcept {
     catch (...) { return false; }
 }
 
+bool OrdinaryWriteDenied(const wchar_t* directory) noexcept {
+    try {
+        Handle token;
+        if (!directory || !*directory || !OpenVerifiedToken(token)) return false;
+        const OrdinaryUserScope scope(token.get());
+        if (!scope) return false;
+        // 路径来自已复核的登记。只申请权限，不创建、写入或清理文件；占用和未知错误不能授权提权。
+        const auto denied = [](LPCWSTR path, DWORD access, DWORD flags) {
+            const Handle handle(CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, flags | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            return !handle && GetLastError() == ERROR_ACCESS_DENIED;
+        };
+        if (denied(directory, FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS)) return true;
+        const auto program = std::wstring(directory) + L"\\Cangoo.exe";
+        const DWORD attributes = GetFileAttributesW(program.c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES &&
+            !(attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+            denied(program.c_str(), FILE_WRITE_DATA, 0);
+    } catch (...) { return false; }
+}
+
 Result DeleteCurrentUserData() noexcept {
     Result result;
     try {

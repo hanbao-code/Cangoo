@@ -8,7 +8,7 @@
 
 | 平台 | 版本 | 系统要求 | 第一次使用 |
 |---|---|---|---|
-| Windows | [1.2.1](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.2.1) | Windows 10（1809 及以上）或 Windows 11，x64 | 安装版选文件名以 `-setup.exe` 结尾的安装包。便携版选 ZIP，完整解压后运行 |
+| Windows | [1.2.2](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.2.2) | Windows 10（1809 及以上）或 Windows 11，x64 | 安装版选文件名以 `-setup.exe` 结尾的安装包。便携版选 ZIP，完整解压后运行 |
 | Android | [1.0.4](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.4) | Android 10 及以上，arm64 | 下载 APK，按手机提示安装 |
 
 点击版本号即可打开对应的发行页。Windows 程序未做代码签名，系统可能提示发布者未知。手动下载时，请核对文件来源和发行页提供的 SHA-256 校验值。
@@ -55,7 +55,7 @@ Cangoo keeps passwords and encrypted notes on your PC or phone. Find, copy and o
 
 | Platform | Version | Requirements | Getting started |
 |---|---|---|---|
-| Windows | [1.2.1](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.2.1) | Windows 10 version 1809 or later, or Windows 11 on x64 | Run the installer for the installed edition. For the portable edition, extract the entire ZIP before launching Cangoo. |
+| Windows | [1.2.2](https://github.com/hanbao-code/Cangoo/releases/tag/windows-v1.2.2) | Windows 10 version 1809 or later, or Windows 11 on x64 | Run the installer for the installed edition. For the portable edition, extract the entire ZIP before launching Cangoo. |
 | Android | [1.0.4](https://github.com/hanbao-code/Cangoo/releases/tag/android-v1.0.4) | Android 10 or later on arm64 | Download the APK and follow the prompts on your phone. |
 
 Select a version number to open its release page. Windows may show an unknown publisher warning because the program is not code-signed. For manual downloads, check the source and the SHA-256 checksum on the release page.

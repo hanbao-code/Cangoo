@@ -11,7 +11,7 @@ import base64
 import datetime
 import json
 import re
-from typing import Any
+from typing import Any, Callable
 
 from core.recovery_codes import RecoveryCodeError, validate_codes
 
@@ -32,14 +32,23 @@ def similar_name_key(value: str) -> str:
     return "".join(character for character in value if not character.isspace()).casefold()
 
 
-def backup_note_groups(rows: list[dict], incoming: list[dict]) -> dict[str, list[dict]]:
+def backup_note_groups(rows: list[dict], incoming: list[dict], *,
+                       guard: Callable[[], None] | None = None) -> dict[str, list[dict]]:
     """只保留本次来源标题相关的目标，按稳定ID排列供预览和事务复核。"""
-    groups = {similar_name_key(item["title"]): [] for item in incoming}
+    groups: dict[str, list[dict]] = {}
+    for item in incoming:
+        if guard:
+            guard()
+        groups.setdefault(similar_name_key(item["title"]), [])
     for row in rows:
+        if guard:
+            guard()
         key = similar_name_key(row["title"])
         if key in groups:
             groups[key].append(row)
     for values in groups.values():
+        if guard:
+            guard()
         values.sort(key=lambda value: value["id"])
     return groups
 
@@ -59,16 +68,31 @@ def backup_note_content(record: dict) -> tuple:
     return record["title"], record["content"], record["is_favorite"]
 
 
-def backup_identical_note_targets(rows: list[dict], incoming: list[dict]) -> dict[int, int]:
+def backup_identical_note_targets(rows: list[dict], incoming: list[dict], *,
+                                  guard: Callable[[], None] | None = None) -> dict[int, int]:
     """只在提交前目标集合中匹配，每组相同内容保留最小稳定ID。"""
-    contents = [backup_note_content(item) for item in incoming]
-    wanted = set(contents)
-    matching = {}
+    contents = []
+    wanted = set()
+    for item in incoming:
+        if guard:
+            guard()
+        content = backup_note_content(item)
+        contents.append(content)
+        wanted.add(content)
+    matching: dict[tuple, int] = {}
     for row in rows:
+        if guard:
+            guard()
         content = backup_note_content(row)
         if content in wanted:
             matching[content] = min(matching.get(content, row["id"]), row["id"])
-    return {index: matching[content] for index, content in enumerate(contents) if content in matching}
+    targets = {}
+    for index, content in enumerate(contents):
+        if guard:
+            guard()
+        if content in matching:
+            targets[index] = matching[content]
+    return targets
 
 
 BACKUP_VERSION = 1

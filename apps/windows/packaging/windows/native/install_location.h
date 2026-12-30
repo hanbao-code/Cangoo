@@ -15,7 +15,8 @@ struct InstalledLocation {
     DWORD error = ERROR_SUCCESS;
 };
 
-enum class FolderStatus { valid, invalid_path, unsafe_path, occupied, different_location, failed };
+// 前六项与原安装器保持同一数值。目录含其他文件、现有写入以及写权限不足须分别提示。
+enum class FolderStatus { valid, invalid_path, unsafe_path, occupied, different_location, failed, in_use, write_denied };
 std::wstring DefaultInstallFolder(bool machine) noexcept;
 std::wstring InstallFolderFromParent(const std::wstring& parent) noexcept;
 InstalledLocation ReadInstalledLocation(const std::wstring& upgrade_guid) noexcept;

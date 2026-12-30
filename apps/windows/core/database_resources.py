@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
 import shutil
 
 import sqleet
@@ -96,13 +97,23 @@ class DatabaseMemoryBudget:
             raise DatabaseResourceError("当前可用内存不足以安全处理数据库资料")
 
 
-def connect_database(path, *, key, uri=False):
+def database_uri(path, *, encrypted: bool, read_only: bool = False) -> str:
+    """只接受文件路径。新库由调用方先独占创建，已有库消失时不能重新创建。"""
+    mode = "ro" if read_only else "rw"
+    uri = Path(path).absolute().as_uri() + "?mode=" + mode
+    # 小仓用 sqleet 默认的 4096 字节页。加密后文件头不能用于推断页大小，
+    # 偶然读到另一个合法值会让正确密码也被拒绝。空主密码则保留 SQLite 的文件头识别。
+    return uri + "&page_size=4096" if encrypted else uri
+
+
+def connect_database(path, *, key, read_only=False):
     """首次密钥验证前即约束 SQLite 原生记录分配，旧驱动不能静默降级。"""
     budget = DatabaseMemoryBudget()
     budget.require(budget.ROW_OVERHEAD)
     con = None
     try:
-        con = sqleet.connect(path, key=key, uri=uri, max_length=min(budget.row_bytes, 2**31 - 1))
+        uri = database_uri(path, encrypted=bool(key), read_only=read_only)
+        con = sqleet.connect(uri, key=key, uri=True, max_length=min(budget.row_bytes, 2**31 - 1))
         # 产品 SQL 均为固定短语句，数据只通过参数传入。
         con.setlimit(sqleet.SQLITE_LIMIT_SQL_LENGTH, 64 * 1024)
         return con

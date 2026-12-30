@@ -204,7 +204,7 @@ _ACCESSIBLE_OPERATION_TEXT = {
     "ACCOUNT_COPIED": ("账号已复制", "Account copied"),
     "PASSWORD_COPIED": ("密码已复制", "Password copied"),
     "TOTP_COPIED": ("验证码已复制", "Verification code copied"),
-    "CLIPBOARD_CLEARED": ("剪贴板已清空", "Clipboard cleared"),
+    "CLIPBOARD_CLEARED": ("本次复制的内容已不在剪贴板中", "The copied text is no longer on the clipboard."),
     "GENERATED_PASSWORD_COPIED": (
         "生成的密码已复制",
         "Generated password copied",

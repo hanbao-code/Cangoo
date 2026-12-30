@@ -10,7 +10,7 @@ from desktop.bridge.contract_catalog import ContractCatalog
 
 
 _CONTRACT_SHA256 = (
-    "18387c64d5133290dfb6178a75b1276a090b6c2698d4b8b384cb7797de414c44"
+    "2adcdc62fa44a3a52fbf2e94016f54340f6d1d6063a9f627b306b1507379660f"
 )
 _CONTRACT_PATH = (
     Path(__file__).resolve().parents[2]

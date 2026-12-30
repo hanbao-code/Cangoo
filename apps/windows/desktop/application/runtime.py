@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import threading
@@ -52,8 +53,33 @@ JSON.stringify((() => {
     'kf-new',
     'kf-confirm',
   ]);
-  if (!(active instanceof HTMLInputElement) || !allowed.has(active.id)) {
-    return {action: 'FALLBACK'};
+  // 普通输入框只核对控件和范围，文字仍交给 Qt 复制。
+  if (active instanceof HTMLTextAreaElement ||
+      (active instanceof HTMLInputElement && !allowed.has(active.id))) {
+    return {action: 'FALLBACK', bounds: [active.id, active.selectionStart, active.selectionEnd]};
+  }
+  if (!(active instanceof HTMLInputElement)) {
+    // 查看记事时选中的是页面文字，焦点可能仍在主画布，不能只按输入框判断。
+    const list = document.getElementById('notes-list');
+    const selection = window.getSelection();
+    if (!list || !selection?.rangeCount) return {action: 'FALLBACK'};
+    const range = selection.getRangeAt(0);
+    if (!range.intersectsNode(list)) return {action: 'FALLBACK'};
+    const fields = list.querySelectorAll('.note-card-title, .note-card-preview, .note-card-body');
+    const selected = [...fields].filter(field => range.intersectsNode(field));
+    if (!selected.length) return {action: 'FALLBACK'};
+    if (!document.hasFocus() || selection.isCollapsed || selection.rangeCount !== 1 ||
+        !list.closest('#page-notes.active') || !list.contains(range.commonAncestorContainer) ||
+        selected.some(field => field.getAttribute('aria-busy') === 'true' ||
+          !field.getClientRects().length || getComputedStyle(field).visibility !== 'visible')) {
+      return {action: 'NONE'};
+    }
+    // 标题和摘要可能被截短，只取用户当前选中的文字，不补全整篇。
+    const text = selection.toString();
+    // 复查时即使文字相同，也要分清不同卡片、字段和选区位置。
+    const where = field => [field.closest('.note-card')?.dataset.id, field.className];
+    return {action: 'NOTE_SELECTION', text, units: text.length,
+      bounds: [where(selected[0]), range.startOffset, where(selected.at(-1)), range.endOffset]};
   }
   if (
     !active.isConnected ||
@@ -437,7 +463,7 @@ class ProductRuntime(QObject):
                 self.bridge.active_session_epoch,
             ),
             renderer_failed=self._on_editor_renderer_failed,
-            copy_password=self._copy_editor_password,
+            copy_selection=self._copy_session_selection,
             clone_generated_prefill=self._clone_editor_generated_prefill,
             view_factory=lambda: host.create_m4_editor_view("/editor.html"),
             note_view_factory=lambda: host.create_m4_editor_view(
@@ -686,11 +712,20 @@ class ProductRuntime(QObject):
             else None
         )
 
-    def _copy_editor_password(self, text: str) -> bool:
-        if type(text) is not str or not text or "\x00" in text:
+    def _copy_session_selection(self, text: str, kind: str) -> bool:
+        if (type(text) is not str or not text or "\x00" in text
+                or kind not in {"PASSWORD", "NOTE_SELECTION"} or self.bridge.active_session_epoch <= 0):
             return False
         try:
-            return self.clipboard.copy(text, "PASSWORD") is not None
+            token = self.clipboard.publication_token(
+                page_epoch=self.bridge.active_page_epoch, session_epoch=self.bridge.active_session_epoch,
+            )
+            if not token:
+                return False
+            if kind == "NOTE_SELECTION":
+                # 查看和编辑统一按 Windows 文本格式写入换行。
+                text = text.replace("\r\n", "\n").replace("\n", "\r\n")
+            return self.clipboard.copy(text, kind, publication_token=token) is not None
         except Exception:
             return False
 
@@ -903,8 +938,8 @@ class ProductRuntime(QObject):
         self._password_input_copy_pending_serial = 0
 
     def _on_password_input_copy_selection_changed(self) -> None:
+        # 网页可能已经完成全选，Qt 通知却晚于复制按键。保留代次，在结果到达时复核。
         self._password_input_copy_selection_serial += 1
-        self.note_password_input_copy_interaction()
 
     def request_password_input_copy(self) -> None:
         page = self._attached_page
@@ -920,10 +955,15 @@ class ProductRuntime(QObject):
         ):
             return
         self.note_password_input_copy_interaction()
+        self._password_input_copy_pending_serial = self._password_input_copy_serial
+        self._read_main_selection(page, page_epoch, session_epoch)
+
+    def _read_main_selection(
+        self, page: QWebEnginePage, page_epoch: int, session_epoch: int, expected: bytes | None = None,
+    ) -> None:
         copy_serial = self._password_input_copy_serial
         selection_serial = self._password_input_copy_selection_serial
         page_serial = self._password_input_copy_page_serial
-        self._password_input_copy_pending_serial = copy_serial
         try:
             page.runJavaScript(
                 _READ_PASSWORD_INPUT_SELECTION,
@@ -936,6 +976,7 @@ class ProductRuntime(QObject):
                     selection_serial,
                     copy_serial,
                     result,
+                    expected,
                 ),
             )
         except Exception:
@@ -952,9 +993,12 @@ class ProductRuntime(QObject):
         selection_serial: int,
         copy_serial: int,
         result: object,
+        expected: bytes | None = None,
     ) -> None:
-        if self._password_input_copy_pending_serial == copy_serial:
-            self._password_input_copy_pending_serial = 0
+        if self._password_input_copy_pending_serial != copy_serial:
+            self._scrub_password_input_copy_result(result)
+            return
+        self._password_input_copy_pending_serial = 0
         # 当前 PySide6 不保留脚本对象返回值，使用项目既有的 JSON 字符串回传。
         if isinstance(result, str):
             try:
@@ -965,8 +1009,6 @@ class ProductRuntime(QObject):
             self._closed
             or page is not self._attached_page
             or page_serial != self._password_input_copy_page_serial
-            or selection_serial
-            != self._password_input_copy_selection_serial
             or copy_serial != self._password_input_copy_serial
             or page_epoch != self.bridge.active_page_epoch
             or session_epoch != self.bridge.active_session_epoch
@@ -976,7 +1018,47 @@ class ProductRuntime(QObject):
             self._scrub_password_input_copy_result(result)
             return
         action = result.get("action")
-        if action == "FALLBACK" and set(result) == {"action"}:
+        ordinary_field = (
+            action == "FALLBACK" and set(result) == {"action", "bounds"}
+            and isinstance(result["bounds"], list) and len(result["bounds"]) == 3
+        )
+        changed = selection_serial != self._password_input_copy_selection_serial
+        if changed or expected is not None:
+            # 仅选区通知发生交错时再读一次。原文不留在回调中，也不重试写入。
+            # 第二次读取期间再变动、控件或选区不同、无法确定范围都丢弃。
+            if ((not ordinary_field and action not in ("NOTE_SELECTION", "PASSWORD"))
+                    or (changed and expected is not None)):
+                self._scrub_password_input_copy_result(result)
+                return
+            digest = hashlib.sha256(json.dumps(result, ensure_ascii=False, sort_keys=True)
+                                    .encode("utf-8", errors="surrogatepass")).digest()
+            if expected is None:
+                self._scrub_password_input_copy_result(result)
+                self._password_input_copy_pending_serial = copy_serial
+                self._read_main_selection(page, page_epoch, session_epoch, digest)
+                return
+            if digest != expected:
+                self._scrub_password_input_copy_result(result)
+                return
+        if action == "NOTE_SELECTION":
+            try:
+                text = result.get("text")
+                units = self._password_input_copy_integer(result.get("units"))
+                if (
+                    session_epoch <= 0 or set(result) != {"action", "text", "units", "bounds"}
+                    or type(text) is not str or not text
+                    or units != len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+                ):
+                    return
+                if not self._copy_session_selection(text, "NOTE_SELECTION"):
+                    page.runJavaScript(_NOTIFY_PASSWORD_INPUT_COPY_FAILED)
+            except RuntimeError:
+                # 页面已随窗口关闭，不能重放到新页面。
+                return
+            finally:
+                self._scrub_password_input_copy_result(result)
+            return
+        if ordinary_field or result == {"action": "FALLBACK"}:
             try:
                 page.triggerAction(QWebEnginePage.WebAction.Copy)
             except Exception:

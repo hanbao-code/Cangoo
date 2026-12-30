@@ -55,6 +55,8 @@
       checking:'正在校验接收的资料…', checkingTitle:'正在校验资料', receiptTitle:'等待对方校验完成', receipt:'资料已发送，正在等待对方确认完整接收。',
       sent:'对方已完整接收', sentHint:'你现在可以离开。对方将继续比较和导入。',
       received:'资料已完整接收', receivedHint:'即将打开差异比较。发送端现在可以离开。',
+      checkReceiver:'请先查看接收方。若已显示本次比较内容，无需重发。',
+      receiptLost:'连接已断开，未收到接收确认。', receiptTimeout:'等待接收确认超时。',
       failed:'未确认传输完成', cancelled:'本次传输已取消', cancelledHint:'需要时可重新开始，并使用新的配对码。',
       cancel:'取消', close:'关闭', continue:'继续',
       protected:'已配对连接', selected:'已选择', unavailable:'此连接方式暂不可用。请检查系统网络、蓝牙及相关权限后重试。',
@@ -118,6 +120,8 @@
       checking:'Checking the received contents…', checkingTitle:'Checking received contents', receiptTitle:'Waiting for the other device to finish checking', receipt:'Contents sent. Waiting for confirmation of a complete, checked copy.',
       sent:'The other device has the complete copy', sentHint:'You can leave now. The other device can continue comparing and importing.',
       received:'Complete copy received', receivedHint:'Opening the comparison. The sending device can leave now.',
+      checkReceiver:'Check the receiving device. If this comparison is open, no need to resend.',
+      receiptLost:'Connection lost before confirmation.', receiptTimeout:'Waiting for confirmation timed out.',
       failed:'Transfer completion not confirmed', cancelled:'Transfer cancelled', cancelledHint:'Start again with a new pairing code when ready.',
       cancel:'Cancel', close:'Close', continue:'Continue',
       protected:'Devices paired', selected:'Selected', unavailable:'This connection is unavailable. Check the network, Bluetooth and permissions, then retry.',
@@ -419,7 +423,11 @@
       text(nodes.percent,percent + '%');
       const resultKey = phase === 'SENT' ? 'sent' : phase === 'RECEIVED' ? 'received' : phase === 'CANCELLED' ? 'cancelled' : 'failed';
       text(nodes.resultTitle,finished ? w[resultKey] : '');
-      text(nodes.resultHint,finished ? (phase === 'FAILED' ? w[ERROR_KEYS[s.errorCode] || 'internal'] : w[resultKey+'Hint']) : '');
+      // 已发完字节也可能只丢了回执。接收方是否已有预览，仍需到对方设备确认。
+      const missingReceipt = phase === 'FAILED' && !receiving && s.offerReady && s.totalBytes > 0 &&
+        s.transferredBytes === s.totalBytes && ['DISCONNECTED','TIMEOUT'].includes(s.errorCode);
+      const failure = missingReceipt ? w.checkReceiver : w[ERROR_KEYS[s.errorCode] || 'internal'];
+      text(nodes.resultHint,finished ? (phase === 'FAILED' ? failure : w[resultKey+'Hint']) : '');
       container.querySelector('.transfer-result').classList.toggle('failed',phase === 'FAILED');
       text(container.querySelector('.transfer-result-mark'),phase === 'FAILED' ? '!' : phase === 'CANCELLED' ? '−' : '✓');
       let primaryText = w.continue, blocked = false, message = showNetworkAccess ? [w[NETWORK_ACCESS[s.networkAccess]],w.securityPromptHint].filter(Boolean).join(' ') : '';
@@ -442,7 +450,10 @@
       if (s.preparing) message = w.preparing;
       text(primary,primaryText); primary.disabled = blocked; primary.setAttribute('aria-disabled',String(blocked || pending || s.preparing || s.manualSearching));
       text(cancel,finished ? w.close : w.cancel); cancel.hidden = ['SENT','RECEIVED'].includes(phase);
-      text(status,error ? w[ERROR_KEYS[error] || 'internal'] : enteringCode && ['CONNECT_FAILED','DISCONNECTED','TIMEOUT'].includes(s.errorCode) ? w.pairingFailed : s.errorCode !== 'NONE' ? w[ERROR_KEYS[s.errorCode] || 'internal'] : message);
+      if (missingReceipt) message = s.errorCode === 'TIMEOUT' ? w.receiptTimeout : w.receiptLost;
+      else if (enteringCode && ['CONNECT_FAILED','DISCONNECTED','TIMEOUT'].includes(s.errorCode)) message = w.pairingFailed;
+      else if (s.errorCode !== 'NONE') message = failure;
+      text(status,error ? w[ERROR_KEYS[error] || 'internal'] : message);
       status.classList.toggle('error',Boolean(error || s.errorCode !== 'NONE'));
       container.setAttribute('aria-busy',String(pending));
     }
