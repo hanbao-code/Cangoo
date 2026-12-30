@@ -2,6 +2,22 @@
 
 电脑版与安卓版各有自己的版本号。文件与校验清单见[发行页面](https://github.com/hanbao-code/Cangoo/releases)，操作步骤见[电脑版手册](docs/user_guide_zh.md)和[安卓版手册](docs/android/user_guide_zh.md)。
 
+## Windows 1.2.3
+
+建议所有 Windows 用户更新到 1.2.3，包括已经使用 1.2.2 的用户。
+
+在旧版中，保存或删除记录后重新打开密码库，有时会看到“主密码错误”，即使输入的密码是对的。1.2.2 修复了部分情况，1.2.3 修复了另一种会导致相同提示的问题。原主密码仍然有效，密码库和备份格式不变。
+
+- 能正常开库时，请先记下密码库的完整路径，导出一份完整的加密备份，并确认能恢复。
+- 如果突然提示“主密码错误”，请先核对库路径，停止反复尝试。保留原库和已有备份，不要覆盖原库或清除资料。更新后，用原主密码打开同一个库，核对最新记录。
+- 同一个库连续三次验证失败会锁定 24 小时。更新不会提前解除锁定，请等锁定结束后再试。
+
+本次修复不能找回遗忘的密码或修复损坏的文件。
+
+安装版从 1.1.3 起可在小仓内更新。便携版从 1.2.0 起可在符合条件的内置 NTFS 磁盘上直接更新。手动更新请先查看“帮助”中的“安装、迁移与卸载”。便携版请保留整个 data 文件夹和另存的密码库。
+
+适用于 Windows 10（1809 及以上）和 Windows 11 的 x64 电脑。Windows 程序未做代码签名，系统可能提示发布者未知。手动下载时请核对来源和发行页的 SHA-256 校验值。
+
 ## Windows 1.2.2
 
 旧版保存或删除记录后，重新打开密码库时，有时会把正确的主密码判为错误。本版已修复这个问题，建议 Windows 用户更新。密码库和备份格式不变，无需更改主密码。
@@ -174,6 +190,22 @@ Windows 1.1.0与Android 1.0.0采用 AGPL-3.0-only，Windows 随包 OpenSSL 另�
 ## English
 
 Windows and Android have separate version numbers. See the [releases page](https://github.com/hanbao-code/Cangoo/releases) for files and checksums, and the [Windows](docs/user_guide_en.md) or [Android](docs/android/user_guide_en.md) guide for instructions.
+
+### Windows 1.2.3
+
+We recommend that all Cangoo for Windows users update to 1.2.3, including those already on 1.2.2.
+
+After saving or deleting an entry, you could sometimes see an incorrect master password warning when reopening your vault, even if you entered the right password. Version 1.2.2 fixed some cases. Version 1.2.3 fixes another cause of this warning. Keep using your existing master password. The vault and backup formats are unchanged.
+
+- If you can open your vault, note its full path, export a complete encrypted backup and verify that you can restore it before updating.
+- If your password is unexpectedly rejected, check the vault path and stop retrying. Keep the original vault and any backups. Do not overwrite the vault or clear your data. After updating, open the same vault with your existing master password and check your latest entries.
+- Three consecutive failed attempts lock the vault for 24 hours. Updating does not end a lockout early. Wait for it to expire before trying again.
+
+This fix cannot recover a forgotten password or repair a damaged file.
+
+You can update in the app from version 1.1.3 of the installed edition. The portable edition supports in-place updates from 1.2.0 on eligible internal NTFS drives. For manual updates, see “Install, migrate and uninstall” in Help. If you use the portable edition, keep the entire data folder and any vaults stored separately.
+
+Requires Windows 10 version 1809 or later, or Windows 11, on x64. Windows may show an unknown publisher warning because the program is not code-signed. For manual downloads, verify the source and compare the SHA-256 checksum with the one on the release page.
 
 ### Windows 1.2.2
 

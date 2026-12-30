@@ -32,7 +32,7 @@
       "bytes": 80881
     },
     "assets/help/content.json": {
-      "sha256": "399cf302b5bd0ad08e79e7c82f22007d818d83b6212b6d2ac4db9b111076ad25",
+      "sha256": "03403ef1b4d322d6389e9c7eb62812c0d79f21b37265cf565b5a82a91d9bc7b5",
       "bytes": 1486427
     },
     "assets/help/health_en.png": {
@@ -124,7 +124,7 @@
       "bytes": 10488
     },
     "scripts/help_content.js": {
-      "sha256": "401efd87b77608df511e5f27b397df53500ccbe16d6992fbf9f4574089b4d0ac",
+      "sha256": "da80fe366b2d4727b1d2a2494a712a204b87ed4007a4d4eec6ba3f8aa874b934",
       "bytes": 1486535
     },
     "scripts/note_editor_runtime.js": {

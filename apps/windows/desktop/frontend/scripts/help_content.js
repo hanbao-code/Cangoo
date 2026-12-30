@@ -1,6 +1,6 @@
 /* 由 build_web_frontend.py 从帮助内容生成，请修改 JSON 来源。 */
 window.PDM_HELP_CONTENT = {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "author": "hanbao-code",
   "terms_version": "3",
   "terms": {

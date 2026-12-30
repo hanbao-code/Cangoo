@@ -33,7 +33,8 @@ PySide/Shiboken来源为pyside-setup。构建第三方库时遵循源码内的�
 pysqleet31.1.3的原始源码：[官方源码包](https://files.pythonhosted.org/packages/c8/e4/b2271580532bb88e2c42d9f2b386f43e29675fc93269009c26240ebff9dc/pysqleet-31.1.3.tar.gz)，
 SHA-256为 `941e14b7533eeffcfee666c12e8ecf6e4b72317daafe3d0e788dc8540c8a277a`。
 本项目改动完整保存在 `packaging/windows/pysqleet_31_1_3.patch`，构建命令见根目录README。
-补丁包含Python3.10/MSVC构建适配与SQLite资源限制接口。包装层保留pysqlite各作者的来源许可；sqleet加密及SQLite引擎实现保持原样。
+补丁包含 Python 3.10/MSVC 构建适配与 SQLite 资源限制接口。它还修正 SQLite 打开文件时的判断，
+只从带有 SQLite 标识的普通文件头识别页大小和预留空间。包装层保留 pysqlite 各作者的来源许可。sqleet 加密实现和库格式不变。
 
 Python3.10.11来源：[Python官方版本页](https://www.python.org/downloads/release/python-31011/)。
 Python自身及其OpenSSL等随附许可在软件中保留；此Windows运行时随附OpenSSL1.1.1t，
@@ -85,7 +86,9 @@ Other Qt libraries and PySide/Shiboken are unchanged. The matching source archiv
 instructions are bundled under `_internal/third_party/qt_bluetooth/`.
 
 The pysqleet31.1.3 source URL, archive hash and complete project patch are provided above and in the root README.
-The patch adjusts Python3.10/MSVC build compatibility and exposes SQLite resource-limit APIs; the sqleet encryption and SQLite engine implementations are unchanged.
+The patch adapts the build for Python 3.10 and MSVC and exposes SQLite resource limits.
+It also checks the SQLite file signature before using header bytes to determine the page size and reserved space.
+The sqleet encryption code and database format are unchanged.
 Other Python component versions are pinned in `requirements.txt`; their versioned source releases are available
 through PyPI. Notices also include bundled native implementations such as libffi and Argon2/Blake2.
 The Windows cryptography 51.0.1 wheel statically links OpenSSL 4.1.1 in `_rust.pyd`.

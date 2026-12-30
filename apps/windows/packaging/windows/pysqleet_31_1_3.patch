@@ -103,3 +103,11 @@
 @@ -272,0 +274,2 @@
 +    {"SQLITE_LIMIT_LENGTH", SQLITE_LIMIT_LENGTH},
 +    {"SQLITE_LIMIT_SQL_LENGTH", SQLITE_LIMIT_SQL_LENGTH},
+--- a/_sqleet/sqleet.c
++++ b/_sqleet/sqleet.c
+@@ -66644,3 +66644,5 @@
+     pBt->pageSize = (zDbHeader[16]<<8) | (zDbHeader[17]<<16);
++    /* 小仓：认证前只信任普通 SQLite 文件头，不能按密文固定页大小和预留空间。 */
+     if( pBt->pageSize<512 || pBt->pageSize>SQLITE_MAX_PAGE_SIZE
++         || memcmp(zDbHeader, zMagicHeader, sizeof(zMagicHeader))!=0
+          || ((pBt->pageSize-1)&pBt->pageSize)!=0 ){
